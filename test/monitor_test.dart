@@ -157,8 +157,13 @@ void main() {
     final tags = [for (var i = 0; i < 18; i++) 's$i'];
     core.dead.add('s7');
     core.dropNext = 3;                   // three live servers lose their first test
-    final r = await m.testServers(tags);
+    final shown = <String, int?>{};
+    final r = await m.testServers(tags, const {}, (t, ms) {
+      expect(shown.containsKey(t), false); // once per server, and only the final answer
+      shown[t] = ms;
+    });
     expect(r, {for (final t in tags) t: t == 's7' ? null : 120});
+    expect(shown, r);
     expect(core.maxBusy, 4);
     expect(core.calls.length, 18 + 4);
     m.stop();

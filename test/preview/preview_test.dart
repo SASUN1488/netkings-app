@@ -1,4 +1,5 @@
 // Local screenshots of screens (not part of CI): NK_PREVIEW=1 flutter test test/preview --update-goldens
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,11 +7,24 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netkings/main.dart';
 import 'package:netkings/src/appearance.dart';
+import 'package:netkings/src/news.dart';
 import 'package:netkings/src/power_button.dart';
 import 'package:netkings/src/settings.dart';
+import 'package:netkings/src/vpn.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
-Future<void> font(String family, String path) async {
-  await (FontLoader(family)..addFont(Future.value(File(path).readAsBytesSync().buffer.asByteData()))).load();
+import '../fakes.dart';
+
+/// Every font of the app (icons too), as the real app has them.
+Future<void> loadFonts() async {
+  for (final f in jsonDecode(await rootBundle.loadString('FontManifest.json')) as List) {
+    final l = FontLoader(f['family'] as String);
+    for (final a in f['fonts'] as List) {
+      l.addFont(rootBundle.load(a['asset'] as String));
+    }
+    await l.load();
+  }
 }
 
 Future<void> shot(WidgetTester t, Widget w, Size size, String name, Brightness b) async {
@@ -23,11 +37,118 @@ Future<void> shot(WidgetTester t, Widget w, Size size, String name, Brightness b
 
 void main() {
   if (Platform.environment['NK_PREVIEW'] == null) return; // local tool, not a test
-  final fl = Platform.environment['FLUTTER_ROOT'] ?? '${Platform.environment['HOME']}/.local/opt/flutter';
-  setUpAll(() async {
-    await font('GoogleSansFlex', 'assets/fonts/GoogleSansFlex.ttf');
-    await font('Nunito', 'assets/fonts/Nunito.ttf');
-    await font('MaterialIcons', '$fl/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
+  setUpAll(loadFonts);
+
+  group('home', () {
+    late FakePaths files;
+    late FakeVpn vpn;
+    setUp(() {
+      files = FakePaths();
+      PathProviderPlatform.instance = files;
+      vpn = FakeVpn();
+      makeVpn = () => vpn;
+      appearance.value = Appearance();
+      colorsVersion.value++;
+    });
+
+    Future<void> open(WidgetTester t, {bool sub = true, bool news = false, double height = 915}) async {
+      HttpOverrides.global = null;
+      t.view.physicalSize = Size(412, height) * 2;
+      t.view.devicePixelRatio = 2;
+      if (sub) {
+        files
+          ..put('sub_url', 'https://127.0.0.1:1/sub/x')
+          ..put('sub.json', fakeSubscription());
+      }
+      if (!news) files.put('seen_news', newsVersion);
+      await t.pumpWidget(const NetKingsApp());
+      await live(t, 200);
+    }
+
+    Future<void> snap(String name) => expectLater(find.byType(NetKingsApp), matchesGoldenFile('out/$name.png'));
+
+    Future<void> close(WidgetTester t) async {
+      await t.pumpWidget(const SizedBox());
+      await live(t, 16000);
+    }
+
+    testWidgets('off, connecting, on, servers', (t) async {
+      final api = FakeApi();
+      await t.runAsync(api.start);
+      await open(t);
+      await snap('home_0_entrance');
+      await live(t, 900);
+      await snap('home_1_off');
+      await t.tap(find.byType(PowerButton));
+      await live(t, 400);
+      await snap('home_2_connecting');
+      await live(t, 550);
+      await snap('home_3_burst');
+      await live(t, 4300);
+      await snap('home_4_testing');
+      await live(t, 6000);
+      await snap('home_5_on');
+      await t.tap(find.text('Серверы').last);
+      await live(t, 150);
+      await snap('servers_0_transition');
+      await live(t, 700);
+      await snap('servers_1');
+      await t.tap(find.byTooltip('Сначала быстрые'));
+      await live(t, 250);
+      await snap('servers_2_gliding');
+      await live(t, 700);
+      await snap('servers_3_sorted');
+      await t.tap(find.textContaining('Швеция').first);
+      await live(t, 800);
+      await snap('servers_4_country');
+      await close(t);
+      await t.runAsync(api.stop);
+    });
+
+    for (final (mode, colors, button) in [('light', 'netkings', 'shape'), ('amoled', 'orange', 'slide')]) {
+      testWidgets('on $mode', (t) async {
+        final api = FakeApi();
+        await t.runAsync(api.start);
+        files.put('servers_collapsed', '1');
+        await open(t);
+        await t.runAsync(
+          () => saveAppearance(
+            Appearance()
+              ..mode = mode
+              ..colors = colors
+              ..button = button,
+          ),
+        );
+        vpn.go(VpnState.started);
+        await live(t, 9000);
+        await snap('home_$mode');
+        await close(t);
+        await t.runAsync(api.stop);
+      });
+    }
+
+    testWidgets('welcome, news, error', (t) async {
+      await open(t, sub: false);
+      await live(t, 900);
+      await snap('welcome');
+      await close(t);
+    });
+
+    testWidgets('news', (t) async {
+      await open(t, news: true);
+      await live(t, 1500);
+      await snap('news');
+      await close(t);
+    });
+
+    testWidgets('error', (t) async {
+      await open(t);
+      vpn.error = 'нет разрешения на VPN';
+      vpn.go(VpnState.stopped);
+      await live(t, 1000);
+      await snap('home_error');
+      await close(t);
+    });
   });
 
   Widget settings() => Scaffold(

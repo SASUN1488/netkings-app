@@ -25,12 +25,136 @@ class PowerButton extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) => switch (style) {
-    'shape' => _ShapeButton(on: on, busy: busy, onTap: onTap, scale: scale),
-    'pill' => _PillButton(on: on, busy: busy, stopping: stopping, onTap: onTap, scale: scale),
-    'slide' => _SlideButton(on: on, busy: busy, stopping: stopping, onTap: onTap, scale: scale),
-    _ => _GlowButton(on: on, busy: busy, onTap: onTap, scale: scale),
-  };
+  Widget build(BuildContext context) => _Burst(
+    on: on,
+    child: switch (style) {
+      'shape' => _ShapeButton(on: on, busy: busy, onTap: onTap, scale: scale),
+      'pill' => _PillButton(on: on, busy: busy, stopping: stopping, onTap: onTap, scale: scale),
+      'slide' => _SlideButton(on: on, busy: busy, stopping: stopping, onTap: onTap, scale: scale),
+      _ => _GlowButton(on: on, busy: busy, onTap: onTap, scale: scale),
+    },
+  );
+}
+
+/// The moment of connecting: two rings run out from the button's outline and fade.
+class _Burst extends StatefulWidget {
+  final bool on;
+  final Widget child;
+  const _Burst({required this.on, required this.child});
+
+  @override
+  State<_Burst> createState() => _BurstState();
+}
+
+class _BurstState extends State<_Burst> with SingleTickerProviderStateMixin {
+  late final _run = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
+
+  @override
+  void didUpdateWidget(_Burst old) {
+    super.didUpdateWidget(old);
+    if (widget.on && !old.on) _run.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _run.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    painter: _BurstPainter(_run, palette.accent2, palette.accent),
+    child: widget.child,
+  );
+}
+
+class _BurstPainter extends CustomPainter {
+  final Animation<double> run;
+  final Color first, second;
+  _BurstPainter(this.run, this.first, this.second) : super(repaint: run);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (!run.isAnimating) return;
+    for (final (color, start) in [(first, 0.0), (second, .22)]) {
+      final t = ((run.value - start) / (1 - .22)).clamp(0.0, 1.0);
+      if (t == 0 || t == 1) continue;
+      final out = 56 * Curves.easeOutCubic.transform(t);
+      final r = (Offset.zero & size).inflate(out);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(r, Radius.circular(r.shortestSide / 2)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5 * (1 - t) + .5
+          ..color = color.withValues(alpha: .7 * (1 - t)),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BurstPainter o) => o.first != first || o.second != second;
+}
+
+/// Connecting: a comet of the brand colours running around the button.
+class _Orbit extends StatefulWidget {
+  final double size, stroke;
+  final Color? color; // null = the brand gradient
+  const _Orbit({required this.size, required this.stroke, this.color});
+
+  @override
+  State<_Orbit> createState() => _OrbitState();
+}
+
+class _OrbitState extends State<_Orbit> with SingleTickerProviderStateMixin {
+  late final _turn = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat();
+
+  @override
+  void dispose() {
+    _turn.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RotationTransition(
+    turns: _turn,
+    child: CustomPaint(
+      size: Size.square(widget.size),
+      painter: _OrbitPainter(widget.color ?? palette.accent, widget.color ?? palette.accent2, widget.stroke),
+    ),
+  );
+}
+
+class _OrbitPainter extends CustomPainter {
+  final Color tail, head;
+  final double stroke;
+  const _OrbitPainter(this.tail, this.head, this.stroke);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = (Offset.zero & size).deflate(stroke / 2);
+    const sweep = 1.55 * pi, from = .1;
+    canvas.drawArc(
+      r,
+      from,
+      sweep,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round
+        ..shader = SweepGradient(
+          endAngle: from + sweep,
+          colors: [tail.withValues(alpha: 0), tail, head],
+          stops: const [.05, .6, 1],
+        ).createShader(r),
+    );
+    // the head
+    final end = r.center + Offset(cos(from + sweep), sin(from + sweep)) * (r.width / 2);
+    canvas.drawCircle(end, stroke * 1.3, Paint()..color = head);
+  }
+
+  @override
+  bool shouldRepaint(_OrbitPainter o) => o.tail != tail || o.head != head || o.stroke != stroke;
 }
 
 LinearGradient get _brand =>
@@ -153,15 +277,17 @@ class _GlowButtonState extends State<_GlowButton> with SingleTickerProviderState
           child: Stack(
             alignment: Alignment.center,
             children: [
-              if (busy)
-                SizedBox(
-                  width: 170 * k,
-                  height: 170 * k,
-                  child: CircularProgressIndicator(strokeWidth: 3 * k, color: glow),
-                ),
+              AnimatedOpacity(
+                opacity: busy ? 1 : 0,
+                duration: const Duration(milliseconds: 250),
+                child: busy ? _Orbit(size: 164 * k, stroke: 4 * k) : null,
+              ),
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 300),
-                transitionBuilder: (child, a) => ScaleTransition(scale: a, child: child),
+                transitionBuilder: (child, a) => ScaleTransition(
+                  scale: a,
+                  child: RotationTransition(turns: Tween(begin: -.12, end: 0.0).animate(a), child: child),
+                ),
                 child: on
                     ? ShaderMask(
                         key: const ValueKey('on'),
@@ -272,12 +398,7 @@ class _ShapeButtonState extends State<_ShapeButton> with TickerProviderStateMixi
                     shadow: p.accent.withValues(alpha: .35 * m),
                   ),
                 ),
-                if (widget.busy)
-                  SizedBox(
-                    width: 120 * k,
-                    height: 120 * k,
-                    child: CircularProgressIndicator(strokeWidth: 3 * k, color: ink, strokeCap: StrokeCap.round),
-                  ),
+                if (widget.busy) _Orbit(size: 124 * k, stroke: 4 * k, color: ink),
                 Icon(Symbols.power_settings_new_rounded, size: 72 * k, color: ink),
               ],
             );

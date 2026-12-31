@@ -1,6 +1,11 @@
 package com.netkings.netkings
 
+import android.Manifest
+import android.app.StatusBarManager
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -24,6 +29,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQ_VPN = 7001
+        private const val REQ_NOTIFY = 7002
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -68,6 +74,13 @@ class MainActivity : FlutterActivity() {
                     startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
                     result.success(true)
                 }
+                // Android 13+: "add the NetKings tile to Quick Settings?" (false = by hand, before 13)
+                "addTile" -> if (Build.VERSION.SDK_INT >= 33) {
+                    getSystemService(StatusBarManager::class.java).requestAddTileService(
+                        ComponentName(this, NkTileService::class.java), "NetKings",
+                        Icon.createWithResource(this, R.drawable.ic_stat_vpn), mainExecutor) {}
+                    result.success(true)
+                } else result.success(false)
                 // Material You: the accent Android 12+ took from the phone's wallpaper (null before 12)
                 "systemAccent" -> result.success(
                     if (Build.VERSION.SDK_INT >= 31) getColor(android.R.color.system_accent1_500) else null
@@ -78,8 +91,12 @@ class MainActivity : FlutterActivity() {
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "netkings/vpn/status").setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
-                    NkVpnService.listener = { s, e -> main.post { events.success(mapOf("status" to s, "error" to e)) } }
-                    events.success(mapOf("status" to NkVpnService.status, "error" to NkVpnService.lastError))
+                    NkVpnService.listener = { s, e ->
+                        val since = NkVpnService.startedAt
+                        main.post { events.success(mapOf("status" to s, "error" to e, "since" to since)) }
+                    }
+                    events.success(mapOf("status" to NkVpnService.status, "error" to NkVpnService.lastError,
+                        "since" to NkVpnService.startedAt))
                 }
 
                 override fun onCancel(arguments: Any?) {
@@ -92,6 +109,18 @@ class MainActivity : FlutterActivity() {
     private fun startVpn(config: String) {
         val i = Intent(this, NkVpnService::class.java).setAction(NkVpnService.ACTION_START).putExtra(NkVpnService.EXTRA_CONFIG, config)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+        // Android 13+ hides the VPN's notification (timer, «Отключить») until the user allows it; the system
+        // itself stops showing this question after two refusals
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIFY && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && NkVpnService.status == "started") {
+            startService(Intent(this, NkVpnService::class.java).setAction(NkVpnService.ACTION_NOTIFY))
+        }
     }
 
     @Deprecated("startActivityForResult is enough for the one VPN consent dialog")

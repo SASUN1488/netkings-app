@@ -7,7 +7,7 @@ void main() {
       ..mode = 'amoled'
       ..colors = 'teal'
       ..button = 'slide'
-      ..blocks = ['servers', 'power', 'subscription']
+      ..blocks = ['servers', 'power', 'session', 'subscription']
       ..hidden = {'subscription'};
     final b = Appearance.fromJson(a.toJson());
     expect(b.toJson(), a.toJson());
@@ -25,7 +25,7 @@ void main() {
     expect(c.mode, 'dark');
     expect(c.font, 'flex');
     expect(c.button, 'glow');
-    expect(c.blocks, ['subscription', 'power', 'servers']);
+    expect(c.blocks, ['subscription', 'power', 'session', 'servers']);
     expect(c.hidden, {'servers'});
     expect(c.wallDim, .85);
   });
