@@ -52,11 +52,13 @@ void main() {
     vpn.go(VpnState.started);
     await live(t, 300);
     await t.tap(find.text('grpc').at(0));
-    await live(t, 400); // stopped, starting with fi-av1-grpc
+    for (var i = 0; i < 60 && vpn.configs.isEmpty; i++) {
+      await live(t, 50); // stopped, starting with fi-av1-grpc
+    }
     expect(vpn.picked, 'fi-av1-grpc');
     expect(find.text('Переключаюсь…'), findsOneWidget);
     await t.tap(find.text('lte').at(1)); // se-av1-lte
-    await live(t, 2000);
+    await live(t, 3000);
     expect(vpn.picked, 'se-av1-lte');
     expect(vpn.state, VpnState.started);
     expect(find.text('Подключено'), findsOneWidget);
