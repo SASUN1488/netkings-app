@@ -41,7 +41,11 @@ check "notification is shown" "$(adb shell dumpsys notification --noredact | gre
 adb shell cmd statusbar collapse; sleep 1
 
 # the bug of 0.3.x: swiped away and opened again, the app could not talk to the running core
-adb shell input keyevent KEYCODE_APP_SWITCH; sleep 2; adb shell input swipe $((W/2)) $((H/2)) $((W/2)) 50 150; sleep 3
+for _ in 1 2 3; do
+  [ "$(adb shell dumpsys activity activities | grep -c "Hist.*$P")" = 0 ] && break
+  adb shell input keyevent KEYCODE_HOME; sleep 2; adb shell input keyevent KEYCODE_APP_SWITCH; sleep 4
+  adb shell input swipe $((W/2)) $((H/2)) $((W/2)) 50 150; sleep 3
+done
 shot 08_swiped
 check "no app window after the swipe" "$(adb shell dumpsys activity activities | grep -c "Hist.*$P")" 0
 check "VPN lives on" "$(vpn)" 1
@@ -49,10 +53,10 @@ adb shell am start -W -n $ACT; sleep 18; shot 09_reopened
 adb shell "cat $D/core_secret" > /tmp/secret; adb shell "cat $D/active-config.json" > /tmp/cfg.json
 check "the app and the core share the password" "$(python3 -c "import json;print(json.load(open('/tmp/cfg.json'))['experimental']['clash_api']['secret'])")" "$(cat /tmp/secret)"
 
-tap 50 97; sleep 2; shot 10_servers
+tap 50 91; sleep 2; shot 10_servers
 tap 50 45; sleep 1; shot 11_switching; sleep 7; shot 12_switched; check "VPN is on after switching" "$(vpn)" 1
-tap 83 97; sleep 2; shot 13_settings
-tap 17 97; sleep 2
+tap 83 91; sleep 2; shot 13_settings
+tap 17 91; sleep 2
 tap 50 24; sleep 1; shot 14_disconnecting; wait_vpn 0; check "disconnects with the button" "$(vpn)" 0
 sleep 2; shot 15_off
 
