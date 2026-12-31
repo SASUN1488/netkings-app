@@ -45,7 +45,7 @@ void main() {
     addTearDown(() => makeVpn = Vpn.new);
     await t.pumpWidget(const MaterialApp(home: Home()));
     await live(t, 500);
-    await t.tap(find.bySemanticsLabel(RegExp('main')).first, warnIfMissed: false); // not connected: only a choice
+    await t.tap(find.text('main').at(2)); // not connected: only a choice
     await live(t, 300);
     expect(vpn.configs, isEmpty);
 
