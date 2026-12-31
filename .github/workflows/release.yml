@@ -143,6 +143,8 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - name: Tests
+        run: flutter test
       - name: Build
         run: flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm
       - name: Package

@@ -12,6 +12,7 @@ class FakeCore {
   final dead = <String>{};
   bool homeUp = false;
   int dropNext = 0;
+  int busy = 0, maxBusy = 0; // delay tests running at the same time
   final calls = <String>[];
 
   Future<void> start() async {
@@ -32,6 +33,9 @@ class FakeCore {
         body = homeUp ? {'delay': 300} : {'message': 'An error occurred in the delay test'};
       } else if (p.endsWith('/delay') && p.startsWith('/proxies/')) {
         final tag = Uri.decodeComponent(p.split('/')[2]);
+        if (++busy > maxBusy) maxBusy = busy;
+        await Future.delayed(const Duration(milliseconds: 20));
+        busy--;
         if (dead.contains(tag) || dropNext-- > 0) {
           code = 504;
           body = {'message': 'An error occurred in the delay test'};
@@ -142,6 +146,21 @@ void main() {
     expect(homeCalls, 1);
     final r = await m.testServers(['pl-relay-main', 'fi-relay-lte']);
     expect(r, {'pl-relay-main': 120, 'fi-relay-lte': 300});
+    m.stop();
+    await core.server.close(force: true);
+  });
+
+  test('server list: 4 tests at a time, the silent ones asked once more', () async {
+    final core = FakeCore();
+    await core.start();
+    final m = Monitor('s', port: core.server.port)..attach();
+    final tags = [for (var i = 0; i < 18; i++) 's$i'];
+    core.dead.add('s7');
+    core.dropNext = 3;                   // three live servers lose their first test
+    final r = await m.testServers(tags);
+    expect(r, {for (final t in tags) t: t == 's7' ? null : 120});
+    expect(core.maxBusy, 4);
+    expect(core.calls.length, 18 + 4);
     m.stop();
     await core.server.close(force: true);
   });

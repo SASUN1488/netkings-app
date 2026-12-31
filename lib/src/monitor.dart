@@ -246,25 +246,39 @@ class Monitor extends ChangeNotifier {
   }
 
   /// The server list: every server measured the way the shown ping is (NK Ping: a kept tunnel through that
-  /// server's own local proxy, median of 3; HEAD / GET: a fresh request through it), all at once.
-  /// [ports]: server -> its local proxy port; a server without one (or a failed proxy) gets the core's delay
-  /// test, which opens a new connection and so also counts the handshakes.
+  /// server's own local proxy, median of 3; HEAD / GET: a fresh request through it), [_testsAtOnce] at a time:
+  /// all of them at once choke a weak mobile link, and live servers time out.
+  /// [ports]: server -> its local proxy port. A server without one, and then once more everyone who did not
+  /// answer, gets the core's delay test, which opens a new connection and so also counts the handshakes.
   Future<Map<String, int?>> testServers(List<String> tags, [Map<String, int> ports = const {}]) async {
-    Future<int?> one(String tag) async {
+    Future<int?> one(String tag) {
       final port = ports[tag];
       if (port == null) return _ping(tag);
-      final int? r;
       if (pingMethod == 'head' || pingMethod == 'get') {
-        r = await freshHttpPing(port, 'nk', secret, get: pingMethod == 'get');
-      } else {
-        r = await _warmRtt(port);
+        return freshHttpPing(port, 'nk', secret, get: pingMethod == 'get');
       }
-      return r ?? await _ping(tag);
+      return _warmRtt(port);
     }
 
-    final r = await Future.wait(tags.map(one));
-    return {for (var i = 0; i < tags.length; i++) tags[i]: r[i]};
+    final r = <String, int?>{for (final t in tags) t: null};
+    Future<void> round(Future<int?> Function(String) test) async {
+      final queue = [for (final t in tags) if (r[t] == null) t].iterator;
+      Future<void> worker() async {
+        while (queue.moveNext()) {
+          final t = queue.current;
+          r[t] = await test(t);
+        }
+      }
+
+      await Future.wait([for (var i = 0; i < _testsAtOnce; i++) worker()]);
+    }
+
+    await round(one);
+    await round(_ping);
+    return r;
   }
+
+  static const _testsAtOnce = 4;
 
   /// A tunnel through [port], one request to open the way, then the median of 3 timed ones.
   Future<int?> _warmRtt(int port) async {
