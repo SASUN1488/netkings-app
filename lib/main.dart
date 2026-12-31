@@ -683,7 +683,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             // the new page comes from the side of its tab, the old one leaves to the other
             transitionBuilder: (child, a) => FadeTransition(
               // one page is gone before the other shows: they do not shine through each other
-              opacity: CurvedAnimation(parent: a, curve: const Interval(.45, 1)),
+              opacity: a.drive(CurveTween(curve: const Interval(.45, 1))),
               child: SlideTransition(
                 position: Tween(
                   begin: Offset(.08 * _slide * (child.key == ValueKey((tab, editing)) ? 1 : -1), 0),
