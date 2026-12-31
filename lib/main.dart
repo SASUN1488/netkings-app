@@ -294,8 +294,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             )
             ..addListener(() => setState(() {}))
             ..start();
-      // the core's API is up ~2 s after start: then the list shows real pings through each server
-      Future.delayed(const Duration(seconds: 4), () => monitor != null ? _testPings() : null);
+      _testSoon();
     } else if (vpn.state == VpnState.stopped && monitor != null) {
       monitor!.dispose();
       monitor = null;
@@ -303,6 +302,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (!isDirectPing(settings.pingMethod)) pings = {};
     }
     setState(() {});
+  }
+
+  /// The core's API is up ~2 s after start: then the list shows real pings through each server. Only for this
+  /// start: after a quick change of server an old timer would ask a core that is not up yet ("нет ответа").
+  void _testSoon() {
+    final m = monitor;
+    Future.delayed(const Duration(seconds: 4), () => m != null && monitor == m ? _testPings() : null);
   }
 
   void _onEgg() => setState(() {});
@@ -515,7 +521,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final m = monitor;
     final method = settings.pingMethod;
     final direct = isDirectPing(method);
-    if (testing || (m == null && !direct)) return;
+    if (testing || !mounted || (m == null && !direct)) return;
     final tags = _leaves;
     setState(() {
       testing = true;
@@ -548,6 +554,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _pending = {};
       _sort();
     });
+    if (!direct && monitor != m) _testSoon(); // reconnected meanwhile: those answers were dropped
   }
 
   /// The order for «по пингу»: the fastest first, then untested, then silent ones. Set when a test is done, not
