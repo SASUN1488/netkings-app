@@ -245,33 +245,43 @@ class _GlowButtonState extends State<_GlowButton> with SingleTickerProviderState
   @override
   Widget build(BuildContext context) {
     final p = palette, on = widget.on, busy = widget.busy, k = widget.scale;
-    final glow = on ? p.accent2 : p.accent;
     return _Press(
       onTap: widget.onTap,
-      child: AnimatedBuilder(
-        animation: pulse,
-        builder: (context, child) {
-          final t = Curves.easeInOut.transform(pulse.value);
-          return AnimatedContainer(
-            duration: const Duration(milliseconds: 300),
-            width: 184 * k,
-            height: 184 * k,
-            padding: EdgeInsets.all(3 * k),
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: on ? _brand : null,
-              color: on ? null : p.accent.withValues(alpha: .55),
-              boxShadow: [
-                BoxShadow(
-                  color: glow.withValues(alpha: (on ? .28 : .14) + .17 * t),
-                  blurRadius: ((on ? 40 : 24) + 22 * t) * k,
-                  spreadRadius: (2 + 4 * t) * k,
+      // [o]: off 0 -> on 1. Not an AnimatedContainer: the breathing changes it every frame, and an implicit
+      // animation restarted every frame never moves
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: on ? 1 : 0),
+        duration: const Duration(milliseconds: 500),
+        curve: Curves.easeOutCubic,
+        builder: (context, o, child) => AnimatedBuilder(
+          animation: pulse,
+          builder: (context, child) {
+            final t = Curves.easeInOut.transform(pulse.value);
+            final off = p.accent.withValues(alpha: .55);
+            return Container(
+              width: 184 * k,
+              height: 184 * k,
+              padding: EdgeInsets.all((3 + o) * k),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  colors: [Color.lerp(off, p.accent2, o)!, Color.lerp(off, p.accent, o)!],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
                 ),
-              ],
-            ),
-            child: child,
-          );
-        },
+                boxShadow: [
+                  BoxShadow(
+                    color: Color.lerp(p.accent, p.accent2, o)!.withValues(alpha: .14 + .14 * o + .17 * t),
+                    blurRadius: (24 + 16 * o + 22 * t) * k,
+                    spreadRadius: (2 + 4 * t) * k,
+                  ),
+                ],
+              ),
+              child: child,
+            );
+          },
+          child: child,
+        ),
         child: Container(
           decoration: BoxDecoration(shape: BoxShape.circle, color: p.surface, image: panelImage),
           child: Stack(

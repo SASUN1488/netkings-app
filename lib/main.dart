@@ -677,12 +677,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           SafeArea(
           bottom: false,
           child: AnimatedSwitcher(
-            duration: Duration(milliseconds: 320),
+            duration: Duration(milliseconds: 360),
             switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
+            switchOutCurve: Curves.easeOutCubic,
             // the new page comes from the side of its tab, the old one leaves to the other
             transitionBuilder: (child, a) => FadeTransition(
-              opacity: a,
+              // one page is gone before the other shows: they do not shine through each other
+              opacity: CurvedAnimation(parent: a, curve: const Interval(.45, 1)),
               child: SlideTransition(
                 position: Tween(
                   begin: Offset(.08 * _slide * (child.key == ValueKey((tab, editing)) ? 1 : -1), 0),
@@ -871,7 +872,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
       SizedBox(height: 6),
       Text(
-        on
+        _restarting || st == VpnState.starting
+            ? (_manual ? _leafLabel(server!) : 'Выбираю самый быстрый сервер')
+            : st == VpnState.stopping
+            ? 'Секунду…'
+            : on
             ? _onLabel(s)
             : (appearance.value.button == 'slide' ? 'Проведи, чтобы подключиться' : 'Нажми, чтобы подключиться'),
         textAlign: TextAlign.center,
@@ -1706,7 +1711,9 @@ class _UpdateCard extends StatelessWidget {
   );
 }
 
-List<Color> get _protoColors => [const Color(0xFF6EA8FE), _muted, const Color(0xFFC6E36B)];
+List<Color> get _protoColors => brightness == Brightness.light
+    ? [const Color(0xFF2B63D9), _muted, const Color(0xFF5B7F00)]
+    : [const Color(0xFF6EA8FE), _muted, const Color(0xFFC6E36B)];
 
 /// One server, Incy style: flag tile, name, coloured protocol line, ping on the right.
 class _ServerRow extends StatelessWidget {

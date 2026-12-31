@@ -61,6 +61,7 @@ void main() {
           ..put('sub.json', fakeSubscription());
       }
       if (!news) files.put('seen_news', newsVersion);
+      debugDisableShadows = false; // tests draw shadows as solid shapes otherwise
       await t.pumpWidget(const NetKingsApp());
       await live(t, 200);
     }
@@ -70,6 +71,7 @@ void main() {
     Future<void> close(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
       await live(t, 16000);
+      debugDisableShadows = true;
     }
 
     testWidgets('off, connecting, on, servers', (t) async {
@@ -84,13 +86,17 @@ void main() {
       await snap('home_2_connecting');
       await live(t, 550);
       await snap('home_3_burst');
+      await live(t, 600);
+      await snap('home_3_burst2');
       await live(t, 4300);
       await snap('home_4_testing');
       await live(t, 6000);
       await snap('home_5_on');
       await t.tap(find.text('Серверы').last);
-      await live(t, 150);
+      await live(t, 100);
       await snap('servers_0_transition');
+      await live(t, 100);
+      await snap('servers_0_transition2');
       await live(t, 700);
       await snap('servers_1');
       await t.tap(find.byTooltip('Сначала быстрые'));
