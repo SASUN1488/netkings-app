@@ -11,7 +11,12 @@ import 'secrets.dart';
 import 'subscription.dart';
 
 /// Blocks of the home screen the user can move / hide (the header and the update card stay on top).
-const blockNames = {'power': 'Кнопка подключения', 'servers': 'Серверы', 'subscription': 'Подписка'};
+const blockNames = {
+  'power': 'Кнопка подключения',
+  'session': 'Сессия',
+  'servers': 'Серверы',
+  'subscription': 'Подписка',
+};
 
 const modes = {'system': 'Авто', 'dark': 'Тёмная', 'light': 'Светлая', 'amoled': 'Чёрная'};
 
@@ -69,12 +74,15 @@ class Appearance {
       ..button = buttons.containsKey(j['button']) ? j['button'] as String : 'glow'
       ..wallDim = ((j['wallDim'] as num?) ?? .45).toDouble().clamp(0, .85)
       ..haptics = j['haptics'] as bool? ?? true;
-    // keep known blocks in the saved order, add ones a newer version brought at the end
-    final saved = [
+    // keep known blocks in the saved order; one a newer version brought goes after its default neighbour
+    final all = blockNames.keys.toList();
+    a.blocks = {
       for (final b in (j['blocks'] as List? ?? []))
         if (blockNames.containsKey(b)) b as String,
-    ];
-    a.blocks = [...saved.toSet(), ...blockNames.keys.where((b) => !saved.contains(b))];
+    }.toList();
+    for (final (i, b) in all.indexed) {
+      if (!a.blocks.contains(b)) a.blocks.insert(i == 0 ? 0 : a.blocks.indexOf(all[i - 1]) + 1, b);
+    }
     a.hidden = {
       for (final b in (j['hidden'] as List? ?? []))
         if (blockNames.containsKey(b) && b != 'power') b as String,
@@ -86,6 +94,11 @@ class Appearance {
 }
 
 final appearance = ValueNotifier<Appearance>(Appearance());
+
+/// A vibration, unless it is off in Настройки → Вибрация.
+void buzz(Future<void> Function() kind) {
+  if (appearance.value.haptics) kind();
+}
 
 /// Bumped whenever the colours change (theme, accent, wallpaper, platform light / dark): the app rebuilds.
 final colorsVersion = ValueNotifier<int>(0);

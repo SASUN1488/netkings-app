@@ -55,6 +55,7 @@ class NkVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         private const val TAG = "NkVpn"
         const val ACTION_START = "com.netkings.vpn.START"
         const val ACTION_STOP = "com.netkings.vpn.STOP"
+        const val ACTION_NOTIFY = "com.netkings.vpn.NOTIFY"      // show the notification again (it was just allowed)
         const val EXTRA_CONFIG = "config"
         private const val CHANNEL = "vpn"
         private const val NOTIFICATION_ID = 1
@@ -63,7 +64,10 @@ class NkVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             private set
         @Volatile var lastError: String? = null
             private set
+        @Volatile var startedAt: Long? = null      // ms, while started
+            private set
         @Volatile var listener: ((String, String?) -> Unit)? = null
+        @Volatile var tileListener: (() -> Unit)? = null
         private var setupDone = false
 
         fun setup(ctx: Context) {
@@ -93,23 +97,29 @@ class NkVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     private fun setStatus(s: String, error: String? = null) {
+        startedAt = if (s == "started") System.currentTimeMillis() else null
         status = s
         if (s == "starting") lastError = null
         if (error != null) lastError = error
         listener?.invoke(s, lastError)
+        tileListener?.invoke()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopVpn(null)
+            Thread { stopVpn(null) }.start()      // closing the core takes a moment: not on the UI thread
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_NOTIFY) {
+            if (status == "started") getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+            return START_STICKY
         }
         // null intent = the system restarted us (START_STICKY): reuse the last config
         val config = intent?.getStringExtra(EXTRA_CONFIG)?.also { configFile(this).writeText(it) }
             ?: configFile(this).takeIf { it.exists() }?.readText()
         if (config == null || status == "started" || status == "starting") return START_STICKY
-        startForegroundCompat()
         setStatus("starting")
+        startForegroundCompat()
         Thread { startVpn(config) }.start()
         return START_STICKY
     }
@@ -122,7 +132,9 @@ class NkVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             s.start()
             server = s
             s.startOrReloadService(config, OverrideOptions())
+            if (server !== s) return      // stopped while starting
             setStatus("started")
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
         } catch (e: Exception) {
             Log.e(TAG, "start", e)
             stopVpn(e.message ?: e.toString())
@@ -151,21 +163,31 @@ class NkVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         super.onDestroy()
     }
 
+    /** "Подключаюсь…", then "Подключено" with a running session timer. */
+    private fun notification(): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1, Intent(this, NkVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
+        val since = startedAt
+        b.setSmallIcon(R.drawable.ic_stat_vpn)
+            .setContentTitle("NetKings VPN")
+            .setContentText(if (since == null) "Подключаюсь…" else "Подключено")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(since != null)
+            .setUsesChronometer(since != null)
+            .addAction(Notification.Action.Builder(null, "Отключить", stop).build())
+        if (since != null) b.setWhen(since)
+        return b.build()
+    }
+
     private fun startForegroundCompat() {
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW))
         }
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 1, Intent(this, NkVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
-        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
-        val n = b.setSmallIcon(R.drawable.ic_stat_vpn)
-            .setContentTitle("NetKings VPN")
-            .setContentText("Подключено")
-            .setContentIntent(open)
-            .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Отключить", stop).build())
-            .build()
+        val n = notification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
         } else {

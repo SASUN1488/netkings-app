@@ -5,7 +5,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-const appVersion = '0.3.1';
+const appVersion = '0.4.0';
 
 /// One country the user can pick: a urltest group over all entries x protocols of that exit.
 class Country {
@@ -57,6 +57,22 @@ class Store {
     await write('hwid', id);
     return id;
   }
+
+  /// Password of the core's local API, one for all starts of the app: the VPN keeps running when the app is
+  /// swiped away, and a new password would lock the reopened app out of it (every server looked dead).
+  static Future<String> coreSecret() async {
+    final have = await read('core_secret');
+    if (have != null && have.isNotEmpty) return have;
+    // the first start after an update from <= 0.3.1 with an always-on VPN: the running core has its own one
+    final running = RegExp(r'"secret":"(\w+)"').firstMatch(await read(coreConfig) ?? '')?.group(1);
+    final r = Random.secure();
+    final secret = running ?? List.generate(24, (_) => r.nextInt(36).toRadixString(36)).join();
+    await write('core_secret', secret);
+    return secret;
+  }
+
+  /// Android: the config NkVpnService starts with when nobody hands it one (Quick Settings tile, always-on VPN).
+  static const coreConfig = 'active-config.json';
 }
 
 /// `netkings://import/<url>` (url may be percent-encoded) or a plain https subscription link.

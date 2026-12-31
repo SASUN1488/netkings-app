@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -12,9 +13,11 @@ import 'package:url_launcher/url_launcher.dart';
 import 'src/appearance.dart';
 import 'src/idea.dart';
 import 'src/monitor.dart';
+import 'src/news.dart';
 import 'src/ping.dart';
 import 'src/power_button.dart';
 import 'src/secrets.dart';
+import 'src/session_card.dart';
 import 'src/settings.dart';
 import 'src/singbox.dart';
 import 'src/subscription.dart';
@@ -129,15 +132,26 @@ class _NetKingsAppState extends State<NetKingsApp> with WidgetsBindingObserver {
         debugShowCheckedModeBanner: false,
         builder: (context, child) {
           final w = wallpaper;
-          return w == null
-              ? child!
-              : Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ColoredBox(color: _bg, child: w),
-                    child!,
-                  ],
-                );
+          final icons = b == Brightness.light ? Brightness.dark : Brightness.light;
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            // the system bars follow the app's theme, which may differ from the phone's
+            value: SystemUiOverlayStyle(
+              statusBarColor: Colors.transparent,
+              statusBarIconBrightness: icons,
+              statusBarBrightness: b,
+              systemNavigationBarColor: _surface.withValues(alpha: 1),
+              systemNavigationBarIconBrightness: icons,
+            ),
+            child: w == null
+                ? child!
+                : Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(color: _bg, child: w),
+                      child!,
+                    ],
+                  ),
+          );
         },
         theme: appTheme(Brightness.light),
         darkTheme: appTheme(Brightness.dark),
@@ -148,6 +162,10 @@ class _NetKingsAppState extends State<NetKingsApp> with WidgetsBindingObserver {
   );
 }
 
+/// Tests put a fake here.
+@visibleForTesting
+Vpn Function() makeVpn = Vpn.new;
+
 class Home extends StatefulWidget {
   const Home({super.key});
 
@@ -156,8 +174,8 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> with WidgetsBindingObserver {
-  final vpn = Vpn();
-  final _secret = List.generate(24, (_) => Random.secure().nextInt(36).toRadixString(36)).join();
+  final vpn = makeVpn();
+  late final String _secret; // of the core's local API; set before [loading] ends
   Subscription? sub;
   Settings settings = Settings();
   Monitor? monitor;
@@ -167,8 +185,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String? server; // e.g. "fi-relay3-grpc"
   Map<String, int?> pings = {}; // server list: last delay test, null = no answer
   bool testing = false;
+  Set<String> _pending = {}; // servers whose answer this test still waits for
+  bool byPing = false; // the server list sorted by ping, in [_order]
+  List<String> _order = [];
+  String? _country; // the servers tab shows only this country
+  bool _restarting = false, _restartAgain = false;
+  VpnState _was = VpnState.stopped;
+  bool _entered = false; // the blocks' entrance animation has been shown
   bool collapsed = false; // home: the server list folded to one row (the server in use)
   int tab = 0; // bottom bar: 0 home, 1 servers, 2 settings
+  int _slide = 1; // where the next tab comes from: 1 right, -1 left
   bool editing = false; // the home screen's edit mode: blocks are moved / hidden right on it
   Settings? _settingsBefore; // settings as they were when the settings tab was opened
   bool loading = true, refreshing = false;
@@ -190,14 +216,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _init() async {
+    _secret = await Store.coreSecret();
     autoPick = await Store.read('auto_pick') != '0';
+    byPing = await Store.read('servers_by_ping') == '1';
     collapsed = await Store.read('servers_collapsed') == '1';
     server = await Store.read('server');
     settings = await Settings.load();
     sub = await cachedSubscription();
     final link = await Vpn.initialLink();
-    setState(() => loading = false);
+    loading = false;
+    _onVpn(); // the VPN may have been running before the app was opened
     unawaited(_checkUpdate());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _entered = true;
+      if (mounted) unawaited(showNews(context, updated: sub != null));
+    });
     if (link != null) {
       await _importLink(link);
     } else if (sub != null) {
@@ -243,7 +276,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   void _onVpn() {
+    if (loading) return; // _init calls again
     if (vpn.error != null && vpn.state == VpnState.stopped) message = 'Не удалось подключиться: ${vpn.error}';
+    if (vpn.state == VpnState.started && _was == VpnState.starting) buzz(HapticFeedback.lightImpact);
+    _was = vpn.state;
     if (vpn.state == VpnState.started && monitor == null) {
       monitor =
           Monitor(
@@ -258,8 +294,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             )
             ..addListener(() => setState(() {}))
             ..start();
-      // the core's API is up ~2 s after start: then the list shows real pings through each server
-      Future.delayed(const Duration(seconds: 4), () => monitor != null ? _testPings() : null);
+      _testSoon();
     } else if (vpn.state == VpnState.stopped && monitor != null) {
       monitor!.dispose();
       monitor = null;
@@ -267,6 +302,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (!isDirectPing(settings.pingMethod)) pings = {};
     }
     setState(() {});
+  }
+
+  /// The core's API is up ~2 s after start: then the list shows real pings through each server. Only for this
+  /// start: after a quick change of server an old timer would ask a core that is not up yet ("нет ответа").
+  void _testSoon() {
+    final m = monitor;
+    Future.delayed(const Duration(seconds: 4), () => m != null && monitor == m ? _testPings() : null);
   }
 
   void _onEgg() => setState(() {});
@@ -344,9 +386,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try {
       final s = await fetchSubscription(url);
       _lastFetch = DateTime.now();
-      final changed = sub != null && vpn.state == VpnState.started && s.raw.toString() != sub!.raw.toString();
+      final before = sub;
       setState(() => sub = s);
-      if (changed) await _restart();
+      // a new date or notice alone is no reason to drop the connection
+      if (before != null &&
+          vpn.state == VpnState.started &&
+          jsonEncode(s.outbounds) != jsonEncode(before.outbounds)) {
+        if (s.outbounds.isEmpty) {
+          await vpn.stop();
+          setState(() => message = s.notice ?? 'Подписка не активна');
+        } else {
+          await _restart();
+        }
+      }
+      await _saveConfig();
     } catch (e) {
       if (!silent || sub == null) setState(() => message = '$e');
     } finally {
@@ -360,8 +413,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _toggle() async {
     final s = sub;
-    if (s == null) return;
-    if (appearance.value.haptics) HapticFeedback.mediumImpact();
+    if (s == null || _restarting) return;
+    buzz(HapticFeedback.mediumImpact);
     if (vpn.state == VpnState.started || vpn.state == VpnState.starting) {
       await vpn.stop();
       return;
@@ -377,19 +430,49 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  /// new country / new servers / new settings while connected: stop, wait for it, start again
-  Future<void> _restart() async {
-    if (vpn.state != VpnState.started) return;
-    final stopped = Completer<void>();
+  /// The next time the VPN gets into one of [want] (at most 15 s). Ask before the call that causes it.
+  Future<void> _next(Set<VpnState> want) async {
+    final c = Completer<void>();
     void l() {
-      if (vpn.state == VpnState.stopped && !stopped.isCompleted) stopped.complete();
+      if (want.contains(vpn.state) && !c.isCompleted) c.complete();
     }
 
     vpn.addListener(l);
-    await vpn.stop();
-    await stopped.future.timeout(const Duration(seconds: 10), onTimeout: () {});
+    await c.future.timeout(const Duration(seconds: 15), onTimeout: () {});
     vpn.removeListener(l);
-    await vpn.start(_config());
+  }
+
+  /// New server / servers / settings while connected: stop, wait for it, start again. A change made meanwhile
+  /// (a tap on another server) is not lost: once more with the newest choice.
+  Future<void> _restart() async {
+    if (_restarting) {
+      _restartAgain = true;
+      return;
+    }
+    if (vpn.state != VpnState.started && vpn.state != VpnState.starting) return _saveConfig();
+    setState(() => _restarting = true);
+    try {
+      if (vpn.state == VpnState.starting) await _next({VpnState.started, VpnState.stopped});
+      while (vpn.state == VpnState.started) {
+        _restartAgain = false;
+        final stopped = _next({VpnState.stopped});
+        await vpn.stop();
+        await stopped;
+        final settled = _next({VpnState.started, VpnState.stopped});
+        if (!await vpn.start(_config())) break;
+        await settled;
+        if (!_restartAgain) break;
+      }
+    } finally {
+      if (mounted) setState(() => _restarting = false);
+    }
+  }
+
+  /// The Quick Settings tile connects without the app, with this file: keep it as the app would connect now.
+  Future<void> _saveConfig() async {
+    if (!Platform.isAndroid || sub == null || vpn.state != VpnState.stopped) return;
+    if (!sub!.active || sub!.outbounds.isEmpty) return Store.delete(Store.coreConfig); // the tile opens the app
+    await Store.write(Store.coreConfig, _config());
   }
 
   /// A tap in the server list: that server only (Автовыбор goes off).
@@ -438,29 +521,61 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final m = monitor;
     final method = settings.pingMethod;
     final direct = isDirectPing(method);
-    if (testing || (m == null && !direct)) return;
-    setState(() => testing = true);
-    final Map<String, int?> r;
-    if (direct) {
-      final tags = _leaves;
-      final byHost = <String, Future<int?>>{}; // one ICMP ping per entry address, not per server
-      final res = await Future.wait([
-        for (final t in tags)
-          switch (_entryOf(t)) {
-            null => Future.value(null),
-            final e => method == 'icmp' ? byHost.putIfAbsent(e.$1, () => icmpPing(e.$1)) : tcpPingMedian(e.$1, e.$2),
-          },
-      ]);
-      r = {for (var i = 0; i < tags.length; i++) tags[i]: res[i]};
-    } else {
-      r = await m!.testServers(_leaves, {for (final l in _leaves) l: leafPingPort(sub!, l)});
-    }
-    if (mounted) {
+    if (testing || !mounted || (m == null && !direct)) return;
+    final tags = _leaves;
+    setState(() {
+      testing = true;
+      _pending = tags.toSet();
+    });
+    // every answer is shown as soon as it is there
+    void got(String tag, int? ms) {
+      if (!mounted || (!direct && monitor != m)) return; // disconnected meanwhile: keep "—"
       setState(() {
-        if (direct || monitor == m) pings = r; // disconnected meanwhile: keep "—"
-        testing = false;
+        pings = {...pings, tag: ms};
+        _pending.remove(tag);
       });
     }
+
+    if (direct) {
+      final byHost = <String, Future<int?>>{}; // one ICMP ping per entry address, not per server
+      await Future.wait([
+        for (final t in tags)
+          (switch (_entryOf(t)) {
+            null => Future<int?>.value(),
+            final e => method == 'icmp' ? byHost.putIfAbsent(e.$1, () => icmpPing(e.$1)) : tcpPingMedian(e.$1, e.$2),
+          }).then((ms) => got(t, ms)),
+      ]);
+    } else {
+      await m!.testServers(tags, {for (final l in tags) l: leafPingPort(sub!, l)}, got);
+    }
+    if (!mounted) return;
+    setState(() {
+      testing = false;
+      _pending = {};
+      _sort();
+    });
+    if (!direct && monitor != m) _testSoon(); // reconnected meanwhile: those answers were dropped
+  }
+
+  /// The order for «по пингу»: the fastest first, then untested, then silent ones. Set when a test is done, not
+  /// with every answer, so the rows do not run around under the finger.
+  void _sort() {
+    int rank(String l) => pings[l] ?? (pings.containsKey(l) ? 1 << 30 : 1 << 29);
+    final all = _leaves;
+    _order = [...all]..sort((a, b) {
+      final c = rank(a).compareTo(rank(b));
+      return c != 0 ? c : all.indexOf(a) - all.indexOf(b);
+    });
+  }
+
+  Future<void> _setByPing() async {
+    buzz(HapticFeedback.selectionClick);
+    setState(() {
+      byPing = !byPing;
+      _sort();
+    });
+    await Store.write('servers_by_ping', byPing ? '1' : '0');
+    if (byPing && pings.isEmpty) unawaited(_testPings());
   }
 
   bool get _canPing => !testing && (monitor != null || isDirectPing(settings.pingMethod));
@@ -468,7 +583,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _goTab(int i) async {
     if (i == tab) return;
     final leaving = tab;
-    setState(() => tab = i);
+    buzz(HapticFeedback.selectionClick);
+    setState(() {
+      _slide = i > tab ? 1 : -1;
+      tab = i;
+    });
     if (i == 2) _settingsBefore = settings.copy();
     if (leaving == 2) await _applySettings();
     if (i == 1 && pings.isEmpty) unawaited(_testPings());
@@ -497,9 +616,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _logout() async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        title: const Text('Сменить подписку?'),
+        content: Text(
+          'Эта подписка уберётся из приложения. Вернуть её можно ссылкой из бота.',
+          style: TextStyle(color: _muted, fontSize: 14),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Сменить')),
+        ],
+      ),
+    );
+    if (go != true) return;
     await vpn.stop();
-    await Store.delete('sub.json');
-    await Store.delete('sub_url');
+    for (final f in ['sub.json', 'sub_url', Store.coreConfig]) {
+      await Store.delete(f);
+    }
     setState(() => sub = null);
   }
 
@@ -523,8 +659,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final s = sub;
     if (s == null) {
       return Scaffold(
-        body: SafeArea(
-          child: _Welcome(onLink: _importLink, onBot: () => _open(_shopBot), busy: refreshing, message: message),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            _Ambient(color: _purple, level: .2),
+            SafeArea(
+              child: _Welcome(onLink: _importLink, onBot: () => _open(_shopBot), busy: refreshing, message: message),
+            ),
+          ],
         ),
       );
     }
@@ -535,21 +677,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         editing ? setState(() => editing = false) : _goTab(0);
       },
       child: Scaffold(
-        body: SafeArea(
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+          _Ambient(color: _on ? _green : _purple, level: tab != 0 ? 0 : (_on ? .2 : .11)),
+          SafeArea(
           bottom: false,
           child: AnimatedSwitcher(
-            duration: Duration(milliseconds: 250),
+            duration: Duration(milliseconds: 360),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
+            // the new page comes from the side of its tab, the old one leaves to the other
             transitionBuilder: (child, a) => FadeTransition(
-              opacity: a,
+              // one page is gone before the other shows: they do not shine through each other
+              opacity: a.drive(CurveTween(curve: const Interval(.45, 1))),
               child: SlideTransition(
-                position: Tween(begin: Offset(0, .03), end: Offset.zero).animate(a),
+                position: Tween(
+                  begin: Offset(.08 * _slide * (child.key == ValueKey((tab, editing)) ? 1 : -1), 0),
+                  end: Offset.zero,
+                ).animate(a),
                 child: child,
               ),
             ),
             child: KeyedSubtree(
-              key: ValueKey(tab),
+              key: ValueKey((tab, editing)),
               child: switch (tab) {
                 1 => _serversTab(s),
                 2 => SettingsPage(
@@ -574,6 +725,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               },
             ),
           ),
+          ),
+          ],
         ),
         bottomNavigationBar: editing ? null : _NavBar(index: tab, onTap: _goTab),
       ),
@@ -594,7 +747,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           alignment: Alignment.centerRight,
           child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: _SpeedBar(monitor: _on ? monitor : null),
+            child: ListenableBuilder(
+              listenable: monitor?.traffic ?? kAlwaysDismissedAnimation,
+              builder: (_, _) => _SpeedBar(monitor: _on ? monitor : null),
+            ),
           ),
         ),
       ),
@@ -610,8 +766,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   /// One movable block of the home screen; [preview] = inside the edit mode (the server list folded).
   Widget _block(Subscription s, String id, {bool preview = false}) {
     final st = vpn.state;
-    final busy = st == VpnState.starting || st == VpnState.stopping;
+    final busy = _restarting || st == VpnState.starting || st == VpnState.stopping;
     final statusText = switch (st) {
+      _ when _restarting => 'Переключаюсь…',
       VpnState.started => 'Подключено',
       VpnState.starting => 'Подключаю…',
       VpnState.stopping => 'Отключаю…',
@@ -620,29 +777,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return switch (id) {
       'power' => _powerBlock(s, st, _on, busy, statusText),
       'servers' => _serversBlock(preview: preview),
+      'session' => SessionCard(monitor: monitor, since: vpn.since),
       _ => _SubscriptionCard(sub: s, onBot: () => _open(s.bot.isNotEmpty ? s.bot : _shopBot)),
     };
   }
 
+  /// The session card is there only while connected (and stays during a switch to another server).
+  bool get _session => _on || _restarting;
+
   Widget _main(Subscription s) {
+    final ids = [
+      for (final id in appearance.value.blocks)
+        if (id == 'power' || !appearance.value.hidden.contains(id)) id,
+    ];
     return RefreshIndicator(
       onRefresh: _refresh,
       color: _purple,
       child: ListView(
+        key: const PageStorageKey('home'),
         padding: EdgeInsets.fromLTRB(20, 12, 20, 24),
         children: [
           _header(),
+          AnimatedSize(
+            duration: Duration(milliseconds: 250),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: message == null
+                ? SizedBox(width: double.infinity)
+                : _Notice(text: message!, onClose: () => setState(() => message = null)),
+          ),
           if (update != null) ...[
             SizedBox(height: 12),
             _UpdateCard(update: update!, progress: updateProgress, onInstall: _install),
           ],
           // the blocks in the order the user set in the edit mode
-          for (final id in appearance.value.blocks)
-            if (id == 'power' || !appearance.value.hidden.contains(id)) ...[
-              SizedBox(height: id == 'power' ? 28 : 20),
-              _block(s, id),
-            ],
-          if (message != null) ...[SizedBox(height: 16), Text(message!, style: TextStyle(color: _red, fontSize: 14))],
+          for (final (i, id) in ids.indexed)
+            Appear(
+              key: ValueKey(id),
+              index: i,
+              on: !_entered,
+              child: id == 'session'
+                  ? AnimatedSize(
+                      duration: Duration(milliseconds: 400),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: AnimatedSwitcher(
+                        duration: Duration(milliseconds: 300),
+                        child: _session
+                            ? Padding(padding: EdgeInsets.only(top: 20), child: _block(s, id))
+                            : SizedBox(width: double.infinity),
+                      ),
+                    )
+                  : Padding(padding: EdgeInsets.only(top: id == 'power' ? 28 : 20), child: _block(s, id)),
+            ),
         ],
       ),
     );
@@ -670,13 +857,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           style: appearance.value.button,
           on: on,
           busy: busy,
-          stopping: st == VpnState.stopping,
+          stopping: st == VpnState.stopping && !_restarting,
           onTap: busy ? null : _toggle,
         ),
       ),
       SizedBox(height: 20),
       AnimatedSwitcher(
         duration: Duration(milliseconds: 300),
+        transitionBuilder: (child, a) => FadeTransition(
+          opacity: a,
+          child: SlideTransition(
+            position: Tween(begin: Offset(0, .5), end: Offset.zero).animate(a),
+            child: child,
+          ),
+        ),
         child: Text(
           statusText,
           key: ValueKey(statusText),
@@ -685,7 +879,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
       SizedBox(height: 6),
       Text(
-        on
+        _restarting || st == VpnState.starting
+            ? (_manual ? _leafLabel(server!) : 'Выбираю самый быстрый сервер')
+            : st == VpnState.stopping
+            ? 'Секунду…'
+            : on
             ? _onLabel(s)
             : (appearance.value.button == 'slide' ? 'Проведи, чтобы подключиться' : 'Нажми, чтобы подключиться'),
         textAlign: TextAlign.center,
@@ -718,7 +916,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     'Серверы',
                     style: TextStyle(color: _fg, fontSize: 16, fontWeight: FontWeight.w800),
                   ),
-                  Icon(collapsed ? Symbols.expand_more_rounded : Symbols.expand_less_rounded, color: _muted, size: 22),
+                  AnimatedRotation(
+                    turns: collapsed ? 0 : .5,
+                    duration: Duration(milliseconds: 250),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(Symbols.expand_more_rounded, color: _muted, size: 22),
+                  ),
                 ],
               ),
             ),
@@ -745,16 +948,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
       SizedBox(height: 4),
       AnimatedSize(
-        duration: Duration(milliseconds: 200),
+        duration: Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
         alignment: Alignment.topCenter,
-        child: Column(children: collapsed || preview ? [_currentRow()] : _serverRows()),
+        child: collapsed || preview ? _currentRow() : _serverList(),
       ),
     ],
   );
 
   /// Holding the connect button: «Автовыбор» back on.
   Future<void> _holdAutoPick() async {
-    HapticFeedback.heavyImpact();
+    buzz(HapticFeedback.heavyImpact);
     if (autoPick) {
       _toast('Автовыбор уже включён');
       return;
@@ -794,7 +998,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           SizedBox(width: 6),
           Text(
             text,
-            style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.w800),
+            style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.w800, fontFeatures: tabular),
           ),
           if (parts != null) ...[SizedBox(width: 6), Text(parts, style: TextStyle(color: _muted, fontSize: 12))],
         ],
@@ -819,6 +1023,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       onRefresh: _testPings,
       color: _purple,
       child: ListView(
+        key: const PageStorageKey('servers'),
         padding: EdgeInsets.fromLTRB(16, 12, 16, 16),
         children: [
           Row(
@@ -828,6 +1033,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 child: Text('Серверы', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
               ),
               Spacer(),
+              IconButton(
+                tooltip: byPing ? 'Обычный порядок' : 'Сначала быстрые',
+                isSelected: byPing,
+                onPressed: _setByPing,
+                icon: Icon(Symbols.swap_vert_rounded, color: byPing ? _green : _muted),
+              ),
               IconButton(
                 tooltip: 'Проверить пинг',
                 onPressed: _canPing ? _testPings : null,
@@ -846,7 +1057,28 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               style: TextStyle(color: _muted, fontSize: 13),
             ),
           ),
-          ..._serverRows(),
+          if (s.countries.length > 1)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: EdgeInsets.only(bottom: 12),
+              child: Row(
+                children: [
+                  for (final (id, name) in [(null, 'Все'), for (final c in s.countries) (c.id, _flag(c) + c.name)])
+                    Padding(
+                      padding: EdgeInsets.only(right: 8),
+                      child: _Chip(
+                        label: name,
+                        on: _country == id,
+                        onTap: () {
+                          buzz(HapticFeedback.selectionClick);
+                          setState(() => _country = id);
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          _serverList(country: s.countries.any((c) => c.id == _country) ? _country : null),
         ],
       ),
     );
@@ -893,23 +1125,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   /// Every server, Incy style. Автовыбор on: the one the core uses has a green dot; a tap = that server only.
   /// The server in use shows the live ping (the same number as the chip); the others the last list test.
-  List<Widget> _serverRows() {
+  Widget _serverList({String? country}) {
     final m = monitor;
     final live = m != null && m.ping != null && m.misses < 2 ? m.ping : null;
     final obs = _outboundsByTag;
-    return [
-      for (final l in _leaves)
-        _ServerRow(
-          flag: _flagOf(l),
-          title: _leafName(l),
-          parts: _protoParts(obs[l]),
-          selected: _manual && server == l,
-          inUse: m?.leaf == l,
-          tested: (m?.leaf == l && live != null) || pings.containsKey(l),
-          ping: m?.leaf == l && live != null ? live : pings[l],
-          onTap: () => _pickServer(l),
-        ),
-    ];
+    final all = _leaves;
+    // the subscription may have changed since the last sorting
+    final order = byPing && _order.length == all.length && _order.every(all.contains) ? _order : all;
+    return _GlideList(
+      rows: {
+        for (final l in order)
+          if (country == null || l.split('-').first == country)
+            l: _ServerRow(
+              flag: _flagOf(l),
+              title: _leafName(l),
+              parts: _protoParts(obs[l]),
+              selected: _manual && server == l,
+              inUse: m?.leaf == l,
+              tested: (m?.leaf == l && live != null) || pings.containsKey(l),
+              waiting: _pending.contains(l),
+              ping: m?.leaf == l && live != null ? live : pings[l],
+              onTap: () => _pickServer(l),
+            ),
+      },
+    );
   }
 
   /// The entries (RU relays) in subscription order: the 2nd one's servers are named "2 main" etc., as in Incy.
@@ -1011,7 +1250,12 @@ class _SpeedBar extends StatelessWidget {
           const SizedBox(width: 4),
           Text(
             value,
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: m == null ? _muted : _fg),
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              color: m == null ? _muted : _fg,
+              fontFeatures: tabular,
+            ),
           ),
         ],
       ),
@@ -1040,7 +1284,231 @@ Color _pingColor(Monitor? m) {
   if (m == null || ping == null) return _muted;
   if (m.misses >= 2) return _red;
   if (m.misses == 1) return _muted;
-  return ping < 400 ? _green : (ping < 1000 ? _purple : _red);
+  return _msColor(ping);
+}
+
+Color _msColor(int ms) => ms < 400 ? _green : (ms < 1000 ? _purple : _red);
+
+/// A soft light behind the connect button: violet when off, green and brighter when connected.
+class _Ambient extends StatelessWidget {
+  final Color color;
+  final double level;
+  const _Ambient({required this.color, required this.level});
+
+  @override
+  Widget build(BuildContext context) {
+    // a wallpaper has its own look, and the black theme stays black
+    final a = look.value != null || appearance.value.mode == 'amoled' ? 0.0 : level;
+    return IgnorePointer(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 900),
+        curve: Curves.easeInOut,
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(0, -.62),
+            radius: 1.15,
+            colors: [color.withValues(alpha: a), color.withValues(alpha: a * .35), color.withValues(alpha: 0)],
+            stops: const [0, .45, 1],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// What went wrong, on top of the home screen where it is seen.
+class _Notice extends StatelessWidget {
+  final String text;
+  final VoidCallback onClose;
+  const _Notice({required this.text, required this.onClose});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(top: 12),
+    padding: const EdgeInsets.fromLTRB(16, 6, 4, 6),
+    decoration: BoxDecoration(color: _red.withValues(alpha: .15), borderRadius: BorderRadius.circular(20)),
+    child: Row(
+      children: [
+        const Icon(Symbols.error_rounded, color: _red, fill: 1),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(text, maxLines: 6, overflow: TextOverflow.ellipsis, style: TextStyle(color: _fg, fontSize: 14)),
+        ),
+        IconButton(
+          tooltip: 'Закрыть',
+          onPressed: onClose,
+          icon: Icon(Symbols.close_rounded, color: _muted, size: 20),
+        ),
+      ],
+    ),
+  );
+}
+
+/// A filter choice: tonal and rounder when it is on, like a picked server.
+class _Chip extends StatelessWidget {
+  final String label;
+  final bool on;
+  final VoidCallback onTap;
+  const _Chip({required this.label, required this.on, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: on,
+    child: _Tile(
+      radius: on ? 20 : 12,
+      color: on ? Color.alphaBlend(_purple.withValues(alpha: .3), _surface) : _surface,
+      onTap: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: on ? _fg : _muted),
+      ),
+    ),
+  );
+}
+
+/// A panel that can be tapped: the ripple is drawn over its colour, inside its corners.
+class _Tile extends StatelessWidget {
+  final double radius;
+  final Color color;
+  final VoidCallback onTap;
+  final EdgeInsets padding;
+  final Widget child;
+  const _Tile({
+    required this.radius,
+    required this.color,
+    required this.onTap,
+    required this.padding,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) => AnimatedContainer(
+    duration: const Duration(milliseconds: 250),
+    curve: Curves.easeOut,
+    decoration: BoxDecoration(color: color, image: panelImage, borderRadius: BorderRadius.circular(radius)),
+    child: Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(radius),
+        child: Padding(padding: padding, child: child),
+      ),
+    ),
+  );
+}
+
+/// Rows of one height that glide to their new places when the order or the filter changes.
+class _GlideList extends StatelessWidget {
+  final Map<String, Widget> rows;
+  const _GlideList({required this.rows});
+
+  @override
+  Widget build(BuildContext context) {
+    // the row's own height: the flag tile or, with a large system font, its two lines of text
+    final ts = MediaQuery.textScalerOf(context);
+    final h = max(66.0, 23 + (ts.scale(17) + ts.scale(13)) * 1.45) + 8;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 400),
+      curve: Curves.easeInOutCubicEmphasized,
+      height: h * rows.length,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          for (final (i, e) in rows.entries.indexed)
+            AnimatedPositioned(
+              key: ValueKey(e.key),
+              duration: const Duration(milliseconds: 500),
+              curve: Curves.easeInOutCubicEmphasized,
+              top: i * h,
+              left: 0,
+              right: 0,
+              height: h,
+              child: e.value,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Ping as signal bars: 4 = fast, a red cross = no answer; while the test runs the bars wave.
+class _Signal extends StatefulWidget {
+  final int? ping;
+  final bool tested, waiting;
+  const _Signal({required this.ping, required this.tested, required this.waiting});
+
+  @override
+  State<_Signal> createState() => _SignalState();
+}
+
+class _SignalState extends State<_Signal> with SingleTickerProviderStateMixin {
+  late final _wave = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+
+  void _sync() {
+    if (!widget.waiting) {
+      _wave.stop();
+    } else if (!_wave.isAnimating) {
+      _wave.repeat();
+    }
+  }
+
+  /// How bright bar [i] is while waiting: a wave from left to right.
+  double _glow(int i) {
+    final c = max(0.0, cos(2 * pi * (_wave.value - i / 5)));
+    return .25 + .75 * c * c;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_Signal old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _wave.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.ping;
+    if (widget.tested && p == null && !widget.waiting) {
+      return const Icon(Symbols.signal_disconnected_rounded, size: 18, color: _red);
+    }
+    final bars = p == null ? 0 : (p < 200 ? 4 : (p < 400 ? 3 : (p < 1000 ? 2 : 1)));
+    final color = p == null ? _muted : _msColor(p);
+    return AnimatedBuilder(
+      animation: _wave,
+      builder: (context, _) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (var i = 0; i < 4; i++)
+            AnimatedContainer(
+              duration: Duration(milliseconds: widget.waiting ? 0 : 250),
+              margin: const EdgeInsets.only(left: 2),
+              width: 3.5,
+              height: 5.0 + 3 * i,
+              decoration: BoxDecoration(
+                color: widget.waiting
+                    ? _purple.withValues(alpha: _glow(i))
+                    : (i < bars ? color : _muted.withValues(alpha: .28)),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// The home screen's edit mode: its real blocks (so it is a live preview) in a reorderable list. Blocks jiggle
@@ -1131,7 +1599,7 @@ class _HomeEditorState extends State<_HomeEditor> with SingleTickerProviderState
                         tooltip: hidden ? 'Показать' : 'Скрыть',
                         visualDensity: VisualDensity.compact,
                         onPressed: () {
-                          HapticFeedback.selectionClick();
+                          buzz(HapticFeedback.selectionClick);
                           _set((a) => hidden ? a.hidden.remove(id) : a.hidden.add(id));
                         },
                         icon: Icon(hidden ? Symbols.visibility_off_rounded : Symbols.visibility_rounded, size: 20),
@@ -1184,7 +1652,7 @@ class _HomeEditorState extends State<_HomeEditor> with SingleTickerProviderState
         child: ReorderableListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
           buildDefaultDragHandles: false,
-          onReorderStart: (_) => HapticFeedback.mediumImpact(),
+          onReorderStart: (_) => buzz(HapticFeedback.mediumImpact),
           onReorderItem: (from, to) => _set((a) => a.blocks.insert(to, a.blocks.removeAt(from))),
           // the dragged block lifts: a little bigger, a coloured shadow
           proxyDecorator: (child, _, anim) => AnimatedBuilder(
@@ -1250,7 +1718,9 @@ class _UpdateCard extends StatelessWidget {
   );
 }
 
-List<Color> get _protoColors => [const Color(0xFF6EA8FE), _muted, const Color(0xFFC6E36B)];
+List<Color> get _protoColors => brightness == Brightness.light
+    ? [const Color(0xFF2B63D9), _muted, const Color(0xFF5B7F00)]
+    : [const Color(0xFF6EA8FE), _muted, const Color(0xFFC6E36B)];
 
 /// One server, Incy style: flag tile, name, coloured protocol line, ping on the right.
 class _ServerRow extends StatelessWidget {
@@ -1258,6 +1728,7 @@ class _ServerRow extends StatelessWidget {
   final List<String> parts;
   final String? subtitle; // instead of the protocol line
   final bool selected, inUse, tested;
+  final bool waiting; // its ping is being measured
   final bool showPing;
   final int? ping;
   final VoidCallback onTap;
@@ -1269,6 +1740,7 @@ class _ServerRow extends StatelessWidget {
     required this.selected,
     required this.inUse,
     required this.tested,
+    this.waiting = false,
     this.ping,
     this.showPing = true,
     required this.onTap,
@@ -1279,19 +1751,15 @@ class _ServerRow extends StatelessWidget {
     final p = ping;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(selected ? 28 : 20),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOut,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        // Material 3 Expressive: the picked server is tonal and rounder
+        child: _Tile(
+          radius: selected ? 28 : 20,
+          color: selected ? Color.alphaBlend(_purple.withValues(alpha: .22), _surface) : _surface,
+          onTap: onTap,
           padding: const EdgeInsets.fromLTRB(10, 10, 16, 10),
-          // Material 3 Expressive: the picked server is tonal and rounder
-          decoration: BoxDecoration(
-            color: selected ? Color.alphaBlend(_purple.withValues(alpha: .22), _surface) : _surface,
-            image: panelImage,
-            borderRadius: BorderRadius.circular(selected ? 28 : 20),
-          ),
           child: Row(
             children: [
               Container(
@@ -1350,13 +1818,15 @@ class _ServerRow extends StatelessWidget {
                             ],
                           ],
                         ),
+                        maxLines: 1, // the rows of _GlideList have a fixed height
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 13),
                       ),
                   ],
                 ),
               ),
-              if (showPing) const SizedBox(width: 8),
-              if (showPing)
+              if (showPing) ...[
+                const SizedBox(width: 8),
                 AnimatedSwitcher(
                   duration: const Duration(milliseconds: 300),
                   transitionBuilder: (child, a) => FadeTransition(
@@ -1364,14 +1834,18 @@ class _ServerRow extends StatelessWidget {
                     child: ScaleTransition(scale: Tween(begin: .8, end: 1.0).animate(a), child: child),
                   ),
                   child: Text(
-                    !tested ? '—' : (p == null ? 'n/a' : '$p мс'),
-                    key: ValueKey('$tested$p'),
+                    waiting ? '' : (!tested ? '—' : (p == null ? 'нет ответа' : '$p мс')),
+                    key: ValueKey('$waiting$tested$p'),
                     style: TextStyle(
-                      fontSize: 14,
-                      color: !tested ? _muted : (p == null ? _red : (p < 700 ? _green : (p < 1500 ? _purple : _red))),
+                      fontSize: p == null && tested ? 12 : 14,
+                      color: !tested ? _muted : (p == null ? _red : _msColor(p)),
+                      fontFeatures: tabular,
                     ),
                   ),
                 ),
+                const SizedBox(width: 6),
+                _Signal(ping: ping, tested: tested, waiting: waiting),
+              ],
             ],
           ),
         ),
@@ -1427,8 +1901,11 @@ class _SubscriptionCard extends StatelessWidget {
     if (sub.notice != null) {
       line = sub.notice!;
       color = _red;
+    } else if (!sub.active) {
+      line = 'Подписка не активна';
+      color = _red;
     } else if (exp == null) {
-      line = 'Подписка активна';
+      line = 'Подписка бессрочная';
     } else if (left!.isNegative) {
       line = 'Подписка закончилась';
       color = _red;
@@ -1442,15 +1919,33 @@ class _SubscriptionCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            line,
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: color),
+          Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(gradient: _brand, borderRadius: BorderRadius.circular(14)),
+                child: Icon(Symbols.workspace_premium_rounded, color: palette.onAccent, fill: 1, size: 26),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      line,
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: color),
+                    ),
+                    if (left != null && !left.isNegative && sub.notice == null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text('Осталось ${_left(left)}', style: TextStyle(color: _muted, fontSize: 13)),
+                      ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          if (left != null && !left.isNegative && sub.notice == null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text('Осталось ${_left(left)}', style: TextStyle(color: _muted, fontSize: 13)),
-            ),
           const SizedBox(height: 14),
           Row(
             children: [
@@ -1488,6 +1983,7 @@ class _SubscriptionCard extends StatelessWidget {
 
   static String _left(Duration d) {
     if (d.inDays >= 1) return '${d.inDays} ${_plural(d.inDays, 'день', 'дня', 'дней')}';
+    if (d.inHours < 1) return 'меньше часа';
     return '${d.inHours} ${_plural(d.inHours, 'час', 'часа', 'часов')}';
   }
 
@@ -1737,10 +2233,7 @@ class _SettingsPageState extends State<SettingsPage> {
             e.key == 'custom' && _a.fontFile != null ? 'Свой файл · нажми ещё раз, чтобы сменить' : e.value.$2,
             style: TextStyle(color: _muted, fontSize: 12),
           ),
-          trailing: Icon(
-            _a.font == e.key ? Symbols.radio_button_checked_rounded : Symbols.radio_button_unchecked_rounded,
-            color: _a.font == e.key ? _green : _muted,
-          ),
+          trailing: _radioMark(_a.font == e.key),
         ),
     ],
   );
@@ -1834,7 +2327,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ..removeWhere((t) => now.difference(t) > const Duration(seconds: 3));
     if (_taps.length < 7) return;
     _taps.clear();
-    HapticFeedback.mediumImpact();
+    buzz(HapticFeedback.mediumImpact);
     _secretField();
   }
 
@@ -1947,11 +2440,19 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
         subtitle: subtitle == null ? null : Text(subtitle, style: TextStyle(color: _muted, fontSize: 12)),
-        trailing: Icon(
-          value == group ? Symbols.radio_button_checked_rounded : Symbols.radio_button_unchecked_rounded,
-          color: value == group ? _green : _muted,
-        ),
+        trailing: _radioMark(value == group),
       );
+
+  Widget _radioMark(bool on) => AnimatedSwitcher(
+    duration: const Duration(milliseconds: 250),
+    switchInCurve: Curves.easeOutBack,
+    transitionBuilder: (child, a) => ScaleTransition(scale: a, child: child),
+    child: Icon(
+      on ? Symbols.radio_button_checked_rounded : Symbols.radio_button_unchecked_rounded,
+      key: ValueKey(on),
+      color: on ? _green : _muted,
+    ),
+  );
 
   Widget _switch(String title, String subtitle, bool value, ValueChanged<bool> onChanged) => SwitchListTile(
     value: value,
@@ -1969,6 +2470,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final list = ListView(
+      key: const PageStorageKey('settings'),
       padding: const EdgeInsets.only(bottom: 24),
       children: [
         if (widget.embedded)
@@ -2049,8 +2551,20 @@ class _SettingsPageState extends State<SettingsPage> {
             value: _a.haptics,
             onChanged: (v) => _setA((a) => a.haptics = v),
             title: const Text('Вибрация'),
-            subtitle: Text('Лёгкий отклик при подключении', style: TextStyle(color: _muted, fontSize: 12)),
+            subtitle: Text('Лёгкий отклик на нажатия и подключение', style: TextStyle(color: _muted, fontSize: 12)),
           ),
+          if (Platform.isAndroid)
+            ListTile(
+              onTap: () async {
+                if (!await Vpn.addTile() && mounted) _say('Открой шторку, нажми «Изменить» и перетащи NetKings наверх');
+              },
+              leading: Icon(Symbols.toggle_on_rounded, color: _purple),
+              title: const Text('Кнопка в шторке'),
+              subtitle: Text(
+                'Включать и выключать VPN, не открывая приложение',
+                style: TextStyle(color: _muted, fontSize: 12),
+              ),
+            ),
           ListTile(
             onTap: sending ? null : _suggestIcon,
             leading: Icon(Symbols.add_photo_alternate_rounded, color: _purple),
@@ -2134,15 +2648,20 @@ class _WelcomeState extends State<_Welcome> {
     super.dispose();
   }
 
+  /// The link from the clipboard, added at once.
+  Future<void> _paste() async {
+    final t = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim() ?? '';
+    if (t.isEmpty || !mounted) return;
+    ctl.text = t;
+    await widget.onLink(t);
+  }
+
   @override
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.fromLTRB(24, 56, 24, 24),
     children: [
-      ShaderMask(
-        shaderCallback: (r) => _brand.createShader(r),
-        child: const Icon(Symbols.workspace_premium_rounded, color: Colors.white, size: 64),
-      ),
-      const SizedBox(height: 12),
+      Appear(index: 0, child: Image.asset('assets/icon/icon.png', height: 112, filterQuality: FilterQuality.medium)),
+      const SizedBox(height: 16),
       const Text(
         'NetKings VPN',
         textAlign: TextAlign.center,
@@ -2178,6 +2697,11 @@ class _WelcomeState extends State<_Welcome> {
         controller: ctl,
         decoration: InputDecoration(
           hintText: 'https://…/sub/…',
+          suffixIcon: IconButton(
+            tooltip: 'Вставить',
+            onPressed: widget.busy ? null : _paste,
+            icon: Icon(Symbols.content_paste_rounded, color: _purple),
+          ),
           filled: true,
           fillColor: _surface,
           border: OutlineInputBorder(

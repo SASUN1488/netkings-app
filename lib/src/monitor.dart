@@ -41,6 +41,11 @@ class Monitor extends ChangeNotifier {
   });
 
   int down = 0, up = 0; // bytes per second
+  int totalDown = 0, totalUp = 0; // bytes since the VPN went on
+  static const historyLength = 60;
+  final downs = <int>[], ups = <int>[]; // the last minute, one value a second, the newest last
+  /// Ticks once a second: the speed widgets listen to this, so the whole page is not rebuilt for a number.
+  final traffic = ValueNotifier<int>(0);
   int? ping; // ms of the last answer; null = none yet
   int? pingToServer; // NK Ping: the part of [ping] from here to the entry server
   int misses = 0; // rounds in a row without an answer; ping is stale while > 0
@@ -59,6 +64,7 @@ class Monitor extends ChangeNotifier {
     // the core needs a moment to open the API
     Future.delayed(const Duration(seconds: 2), () {
       if (!_running) return;
+      _loadTotals();
       _listenTraffic();
       tick();
       _timer = Timer.periodic(const Duration(seconds: 10), (_) => tick());
@@ -73,7 +79,9 @@ class Monitor extends ChangeNotifier {
     _http = null;
     _tunnel?.close();
     _tunnel = null;
-    down = up = 0;
+    down = up = totalDown = totalUp = 0;
+    downs.clear();
+    ups.clear();
     ping = pingToServer = null;
     misses = 0;
     leaf = null;
@@ -91,6 +99,29 @@ class Monitor extends ChangeNotifier {
     return jsonDecode(body);
   }
 
+  /// What went through before the app was (re)opened; from here on the per-second numbers are added up.
+  Future<void> _loadTotals() async {
+    try {
+      final r = await _get('/connections');
+      totalDown += (r?['downloadTotal'] as num?)?.toInt() ?? 0;
+      totalUp += (r?['uploadTotal'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      // the card counts from now
+    }
+  }
+
+  void _addTraffic(int d, int u) {
+    down = d;
+    up = u;
+    totalDown += d;
+    totalUp += u;
+    for (final (list, v) in [(downs, d), (ups, u)]) {
+      list.add(v);
+      if (list.length > historyLength) list.removeAt(0);
+    }
+    traffic.value++;
+  }
+
   /// /traffic streams one {"up":…, "down":…} line per second
   Future<void> _listenTraffic() async {
     try {
@@ -106,11 +137,9 @@ class Monitor extends ChangeNotifier {
             (l) {
               try {
                 final m = jsonDecode(l) as Map<String, dynamic>;
-                down = (m['down'] as num).toInt();
-                up = (m['up'] as num).toInt();
-                notifyListeners();
-              } on FormatException {
-                // partial line
+                if (_running) _addTraffic((m['down'] as num).toInt(), (m['up'] as num).toInt());
+              } catch (_) {
+                // partial line / an error answer
               }
             },
             onDone: _retryTraffic,
@@ -250,7 +279,12 @@ class Monitor extends ChangeNotifier {
   /// all of them at once choke a weak mobile link, and live servers time out.
   /// [ports]: server -> its local proxy port. A server without one, and then once more everyone who did not
   /// answer, gets the core's delay test, which opens a new connection and so also counts the handshakes.
-  Future<Map<String, int?>> testServers(List<String> tags, [Map<String, int> ports = const {}]) async {
+  /// [onResult] gets every server's final answer as soon as it is known.
+  Future<Map<String, int?>> testServers(
+    List<String> tags, [
+    Map<String, int> ports = const {},
+    void Function(String tag, int? ms)? onResult,
+  ]) async {
     Future<int?> one(String tag) {
       final port = ports[tag];
       if (port == null) return _ping(tag);
@@ -261,12 +295,13 @@ class Monitor extends ChangeNotifier {
     }
 
     final r = <String, int?>{for (final t in tags) t: null};
-    Future<void> round(Future<int?> Function(String) test) async {
+    Future<void> round(Future<int?> Function(String) test, {bool last = false}) async {
       final queue = [for (final t in tags) if (r[t] == null) t].iterator;
       Future<void> worker() async {
         while (queue.moveNext()) {
           final t = queue.current;
-          r[t] = await test(t);
+          final ms = r[t] = await test(t);
+          if (ms != null || last) onResult?.call(t, ms);
         }
       }
 
@@ -274,7 +309,7 @@ class Monitor extends ChangeNotifier {
     }
 
     await round(one);
-    await round(_ping);
+    await round(_ping, last: true);
     return r;
   }
 
@@ -346,6 +381,7 @@ class Monitor extends ChangeNotifier {
   @override
   void dispose() {
     stop();
+    traffic.dispose();
     super.dispose();
   }
 }
@@ -419,6 +455,12 @@ class _Tunnel {
     _s.destroy();
     _wake();
   }
+}
+
+String formatBytes(int b) {
+  if (b < 1000 * 1000) return '${(b / 1000).toStringAsFixed(0)} КБ';
+  if (b < 1000 * 1000 * 1000) return '${(b / 1e6).toStringAsFixed(b < 1e7 ? 1 : 0)} МБ';
+  return '${(b / 1e9).toStringAsFixed(2)} ГБ';
 }
 
 String formatSpeed(int bytesPerSec) {

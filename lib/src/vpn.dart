@@ -17,6 +17,7 @@ class Vpn extends ChangeNotifier {
 
   VpnState state = VpnState.stopped;
   String? error;
+  DateTime? since; // connected since (Android: the service knows it even when the app was closed meanwhile)
   StreamSubscription? _sub;
 
   Vpn() {
@@ -24,6 +25,10 @@ class Vpn extends ChangeNotifier {
     _sub = events.listen((e) {
       final m = Map<String, dynamic>.from(e as Map);
       state = VpnState.values.firstWhere((s) => s.name == m['status'], orElse: () => VpnState.stopped);
+      final ms = m['since'] as int?;
+      since = state != VpnState.started
+          ? null
+          : (ms != null ? DateTime.fromMillisecondsSinceEpoch(ms) : since ?? DateTime.now());
       error = m['error'] as String?;
       notifyListeners();
     });
@@ -50,6 +55,9 @@ class Vpn extends ChangeNotifier {
   static Future<void> openSystemSettings() async {
     if (Platform.isAndroid) await _method.invokeMethod('vpnSettings');
   }
+
+  /// Android 13+: the system asks "add the NetKings tile?"; false = the user has to add it by hand.
+  static Future<bool> addTile() async => await _method.invokeMethod<bool>('addTile') ?? false;
 
   static void onLink(void Function(String) handler) {
     if (!Platform.isAndroid) return;
