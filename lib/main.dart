@@ -679,7 +679,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           child: AnimatedSwitcher(
             duration: Duration(milliseconds: 360),
             switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
             // the new page comes from the side of its tab, the old one leaves to the other
             transitionBuilder: (child, a) => FadeTransition(
               // one page is gone before the other shows: they do not shine through each other
