@@ -9,6 +9,8 @@ vpn() { adb shell ip addr 2>/dev/null | grep -c 'tun[0-9].*UP'; }
 check() { [ "$2" = "$3" ] && echo "PASS $1" | tee -a "$OUT/result.txt" || echo "FAIL $1: got '$2', want '$3'" | tee -a "$OUT/result.txt"; }
 wait_vpn() { for _ in $(seq 25); do [ "$(vpn)" = "$1" ] && break; sleep 1; done; }
 adb root; sleep 3; adb wait-for-device
+adb shell settings put global hide_error_dialogs 1   # a slow emulator: "Pixel Launcher isn't responding"
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null; adb shell input keyevent KEYCODE_HOME; sleep 5
 read -r W H <<< "$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | tr x ' ')"
 tap() { adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
 adb install -r "$APK" || exit 1
