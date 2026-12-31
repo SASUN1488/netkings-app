@@ -1811,6 +1811,8 @@ class _ServerRow extends StatelessWidget {
                             ],
                           ],
                         ),
+                        maxLines: 1, // the rows of _GlideList have a fixed height
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 13),
                       ),
                   ],
