@@ -5,13 +5,18 @@ import 'appearance.dart';
 import 'subscription.dart';
 
 /// «Что нового»: shown once after an update that has something to tell. A bug-fix release leaves [newsVersion].
-const newsVersion = '0.4.0';
+const newsVersion = '0.4.1';
 const _news = [
-  (Symbols.bolt_rounded, 'Серверы больше не «умирают»', 'Закрыл приложение, открыл снова — пинг и серверы на месте'),
-  (Symbols.monitoring_rounded, 'Сессия', 'Время, трафик и живой график скорости на главном экране'),
-  (Symbols.toggle_on_rounded, 'Кнопка в шторке', 'Включай VPN, не открывая приложение. Добавить: Настройки → Приложение'),
-  (Symbols.swap_vert_rounded, 'Серверы по пингу', 'Быстрые — наверх, плюс фильтр по стране'),
-  (Symbols.animation_rounded, 'Новые анимации', 'Кнопка, переходы и фон, который загорается при подключении'),
+  (Symbols.bolt_rounded, 'Честный автовыбор', 'Берёт самый быстрый сервер из списка, а не первый попавшийся'),
+  (Symbols.monitoring_rounded, 'График скорости', 'Нажми на скорость сверху, он развернётся. Веди по нему пальцем'),
+  (
+    Symbols.alt_route_rounded,
+    'Приложения мимо VPN',
+    'На Android: банки и доставка через обычный интернет. Ищи в настройках',
+  ),
+  (Symbols.verified_user_rounded, 'Проверить защиту', 'Покажет страну и адрес, которые видят сайты. Тоже в настройках'),
+  (Symbols.wallpaper_rounded, 'Быстрый запуск', 'Приложение открывается сразу, а свои обои больше не слетают'),
+  (Symbols.animation_rounded, 'Всё стало плавнее', 'Потяни за нижнюю панель или нажми на «NetKings» сверху'),
 ];
 
 /// Shows the sheet if this install was updated ([updated]: it already had a subscription) and has not seen it.

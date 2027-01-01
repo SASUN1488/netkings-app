@@ -70,7 +70,7 @@ void main() {
     files
       ..put('sub_url', 'https://127.0.0.1:1/sub/x')
       ..put('sub.json', fakeSubscription())
-      ..put('seen_news', '0.4.0');
+      ..put('seen_news', '0.4.1');
     final vpn = FakeVpn();
     makeVpn = () => vpn;
     addTearDown(() => makeVpn = Vpn.new);
@@ -105,7 +105,7 @@ void main() {
     files
       ..put('sub_url', 'https://127.0.0.1:1/sub/topsecret')
       ..put('sub.json', sub)
-      ..put('seen_news', '0.4.0');
+      ..put('seen_news', '0.4.1');
     makeVpn = () => vpn ?? FakeVpn();
     addTearDown(() => makeVpn = Vpn.new);
     await t.pumpWidget(const MaterialApp(home: Home()));
