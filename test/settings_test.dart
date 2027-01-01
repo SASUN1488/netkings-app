@@ -21,6 +21,7 @@ void main() {
             ..protocol = p
             ..directRu = p != 'grpc',
           'sec',
+          File('assets/geoip-ru.srs').absolute.path,
         ),
       );
       for (final o in (cfg['outbounds'] as List).where((o) => o['type'] == 'urltest')) {

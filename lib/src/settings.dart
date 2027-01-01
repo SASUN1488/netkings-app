@@ -18,7 +18,7 @@ const dnsServers = {
 class Settings {
   String protocol = 'auto';
   String dns = 'cloudflare';
-  bool directRu = true; // .ru / .рф and Russian IPs bypass the VPN
+  bool directRu = true; // .ru / .рф sites on Russian IPs bypass the VPN
   bool autoSwitch = true; // the watchdog moves to another protocol / server when the current one dies
   bool autoConnect = false; // connect as soon as the app starts
   String pingMethod = 'nk'; // src/ping.dart

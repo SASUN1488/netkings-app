@@ -51,14 +51,14 @@ void main() {
       colorsVersion.value++;
     });
 
-    Future<void> open(WidgetTester t, {bool sub = true, bool news = false, double height = 915}) async {
+    Future<void> open(WidgetTester t, {bool sub = true, bool news = false, Size size = const Size(412, 915), int days = 12}) async {
       HttpOverrides.global = null;
-      t.view.physicalSize = Size(412, height) * 2;
+      t.view.physicalSize = size * 2;
       t.view.devicePixelRatio = 2;
       if (sub) {
         files
           ..put('sub_url', 'https://127.0.0.1:1/sub/x')
-          ..put('sub.json', fakeSubscription());
+          ..put('sub.json', fakeSubscription(days: days));
       }
       if (!news) files.put('seen_news', newsVersion);
       debugDisableShadows = false; // tests draw shadows as solid shapes otherwise
@@ -140,6 +140,26 @@ void main() {
       await close(t);
     });
 
+    testWidgets('last days, settings and a sheet', (t) async {
+      await open(t, days: 1);
+      await live(t, 1200);
+      await snap('home_ending');
+      await t.tap(find.text('Настройки'));
+      await live(t, 800);
+      await snap('settings_top');
+      await t.tap(find.text('Как мерить пинг'));
+      await live(t, 800);
+      await snap('settings_sheet');
+      await close(t);
+    });
+
+    testWidgets('wide window', (t) async {
+      await open(t, size: const Size(1100, 760));
+      await live(t, 1200);
+      await snap('home_wide');
+      await close(t);
+    });
+
     testWidgets('news', (t) async {
       await open(t, news: true);
       await live(t, 1500);
@@ -176,7 +196,7 @@ void main() {
         ..mode = mode
         ..colors = colors;
       colorsVersion.value++;
-      await shot(t, settings(), const Size(412, 2600), 'settings_${mode}_$colors', brightness);
+      await shot(t, settings(), const Size(412, 1700), 'settings_${mode}_$colors', brightness);
     });
   }
 

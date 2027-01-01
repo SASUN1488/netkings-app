@@ -176,6 +176,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> with WidgetsBindingObserver {
   final vpn = makeVpn();
   late final String _secret; // of the core's local API; set before [loading] ends
+  late final String _ruIps; // path of the Russian IP list; same
   Subscription? sub;
   Settings settings = Settings();
   Monitor? monitor;
@@ -216,14 +217,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> _init() async {
-    _secret = await Store.coreSecret();
-    autoPick = await Store.read('auto_pick') != '0';
-    byPing = await Store.read('servers_by_ping') == '1';
-    collapsed = await Store.read('servers_collapsed') == '1';
-    server = await Store.read('server');
-    settings = await Settings.load();
-    sub = await cachedSubscription();
-    final link = await Vpn.initialLink();
+    // all at once: one by one, every file waits for the one before
+    final (secret, ruIps, auto, sorted, folded, picked, saved, cached, link) = await (
+      Store.coreSecret(),
+      Store.ruIps(),
+      Store.read('auto_pick'),
+      Store.read('servers_by_ping'),
+      Store.read('servers_collapsed'),
+      Store.read('server'),
+      Settings.load(),
+      cachedSubscription(),
+      Vpn.initialLink(),
+    ).wait;
+    _secret = secret;
+    _ruIps = ruIps;
+    autoPick = auto != '0';
+    byPing = sorted == '1';
+    collapsed = folded == '1';
+    server = picked;
+    settings = saved;
+    sub = cached;
     loading = false;
     _onVpn(); // the VPN may have been running before the app was opened
     unawaited(_checkUpdate());
@@ -269,7 +282,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try {
       await installAndroid(u, (p) => setState(() => updateProgress = p));
     } catch (e) {
-      setState(() => message = 'Не удалось скачать обновление: $e');
+      debugPrint('update: $e');
+      setState(() => message = 'Не удалось скачать обновление — проверь интернет и попробуй ещё раз');
     } finally {
       if (mounted) setState(() => updateProgress = null);
     }
@@ -366,7 +380,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String _config() {
     final s = settings.copy();
     if (_protoFallback) s.protocol = 'auto';
-    return buildConfig(sub!, _countryFallback ? _fallbackTo : _pick, s, _secret);
+    return buildConfig(sub!, _countryFallback ? _fallbackTo : _pick, s, _secret, _ruIps);
   }
 
   Future<void> _importLink(String text) async {
@@ -401,14 +415,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       await _saveConfig();
     } catch (e) {
-      if (!silent || sub == null) setState(() => message = '$e');
+      // never the raw error: its text may carry the subscription link
+      final text = e is SubscriptionError ? e.message : 'Не удалось загрузить подписку — проверь интернет';
+      if (!silent || sub == null) setState(() => message = text);
     } finally {
       if (mounted) setState(() => refreshing = false);
     }
   }
 
   Future<void> _refresh({bool silent = false}) async {
-    if (sub != null) await _load(sub!.url, silent: silent);
+    if (sub == null) return;
+    final before = _lastFetch;
+    await _load(sub!.url, silent: silent);
+    if (!silent && mounted && _lastFetch != before) _toast('Подписка обновлена');
   }
 
   Future<void> _toggle() async {
@@ -478,6 +497,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   /// A tap in the server list: that server only (Автовыбор goes off).
   Future<void> _pickServer(String tag) async {
     if (tag == server && _manual && !_countryFallback) return;
+    buzz(HapticFeedback.selectionClick);
     final wasAuto = autoPick;
     _countryFallback = false;
     setState(() {
@@ -664,7 +684,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           children: [
             _Ambient(color: _purple, level: .2),
             SafeArea(
-              child: _Welcome(onLink: _importLink, onBot: () => _open(_shopBot), busy: refreshing, message: message),
+              child: _column(
+                _Welcome(onLink: _importLink, onBot: () => _open(_shopBot), busy: refreshing, message: message),
+              ),
             ),
           ],
         ),
@@ -683,7 +705,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           _Ambient(color: _on ? _green : _purple, level: tab != 0 ? 0 : (_on ? .2 : .11)),
           SafeArea(
           bottom: false,
-          child: AnimatedSwitcher(
+          child: _column(AnimatedSwitcher(
             duration: Duration(milliseconds: 360),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
@@ -724,7 +746,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 _ => editing ? _editMain(s) : _main(s),
               },
             ),
-          ),
+          )),
           ),
           ],
         ),
@@ -734,6 +756,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   bool get _on => vpn.state == VpnState.started;
+
+  /// A wide desktop window: the page stays a column in the middle.
+  Widget _column(Widget page) => Align(
+    alignment: Alignment.topCenter,
+    child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560), child: page),
+  );
 
   Widget _header() => Row(
     children: [
@@ -747,9 +775,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           alignment: Alignment.centerRight,
           child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: ListenableBuilder(
-              listenable: monitor?.traffic ?? kAlwaysDismissedAnimation,
-              builder: (_, _) => _SpeedBar(monitor: _on ? monitor : null),
+            child: AnimatedOpacity(
+              opacity: _on ? 1 : 0, // without the VPN there is nothing to show
+              duration: const Duration(milliseconds: 400),
+              child: ListenableBuilder(
+                listenable: monitor?.traffic ?? kAlwaysDismissedAnimation,
+                builder: (_, _) => _SpeedBar(monitor: _on ? monitor : null),
+              ),
             ),
           ),
         ),
@@ -790,6 +822,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       for (final id in appearance.value.blocks)
         if (id == 'power' || !appearance.value.hidden.contains(id)) id,
     ];
+    if (s.ending) {
+      // «Продлить» is not left under the long server list (or hidden)
+      ids.remove('subscription');
+      ids.insert(ids.indexOf('power') + 1, 'subscription');
+    }
     return RefreshIndicator(
       onRefresh: _refresh,
       color: _purple,
@@ -1030,7 +1067,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             children: [
               Padding(
                 padding: EdgeInsets.only(left: 4),
-                child: Text('Серверы', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                child: Text('Серверы', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
               ),
               Spacer(),
               IconButton(
@@ -1060,6 +1097,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           if (s.countries.length > 1)
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
+              clipBehavior: Clip.none, // the chips run out at the screen's edge, not before it
               padding: EdgeInsets.only(bottom: 12),
               child: Row(
                 children: [
@@ -2031,6 +2069,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// Appearance changes apply at once (they do not touch the core).
   Future<void> _setA(void Function(Appearance a) change) async {
+    buzz(HapticFeedback.selectionClick);
     final a = _a.copy();
     change(a);
     await saveAppearance(a);
@@ -2060,6 +2099,13 @@ class _SettingsPageState extends State<SettingsPage> {
           width: double.infinity,
           child: SegmentedButton<String>(
             showSelectedIcon: false,
+            style: SegmentedButton.styleFrom(
+              side: BorderSide.none,
+              backgroundColor: _high,
+              foregroundColor: _muted,
+              selectedBackgroundColor: _purple,
+              selectedForegroundColor: palette.onAccent,
+            ),
             segments: [for (final e in modes.entries) ButtonSegment(value: e.key, label: Text(e.value))],
             selected: {_a.mode},
             onSelectionChanged: (v) => _setA((a) => a.mode = v.first),
@@ -2206,6 +2252,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onTap: () async {
             // «Свой»: a file first (again when it is already on = another file)
             if (e.key == 'custom' && (_a.fontFile == null || _a.font == 'custom')) {
+              Navigator.of(context).pop(); // the answer is a toast on the page
               final t = await pickFont();
               if (mounted) _say(t);
               return;
@@ -2417,9 +2464,50 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
+  /// A setting with a few choices: one row with the picked one; a tap opens all of them in a sheet.
+  Widget _choice(IconData icon, String title, String now, List<Widget> Function() options) => ListTile(
+    onTap: () => showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: _surface.withValues(alpha: 1),
+      // the fonts change the sheet itself
+      builder: (_) => ListenableBuilder(
+        listenable: appearance,
+        builder: (_, _) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                  child: Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                ),
+                ...options(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+    leading: _icon(icon),
+    title: Text(title),
+    subtitle: Text(now, style: TextStyle(color: _muted, fontSize: 12)),
+    trailing: Icon(Symbols.chevron_right_rounded, color: _muted),
+  );
+
+  Widget _icon(IconData i) => Icon(i, color: _purple);
+
+  /// One choice of a [_choice] sheet: picks it and closes the sheet.
   Widget _radio<T>(String title, T value, T group, ValueChanged<T> onChanged, {String? subtitle, String? badge}) =>
       ListTile(
-        onTap: () => setState(() => onChanged(value)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+        onTap: () {
+          buzz(HapticFeedback.selectionClick);
+          setState(() => onChanged(value));
+          Navigator.of(context).pop();
+        },
         title: badge == null
             ? Text(title)
             : Row(
@@ -2454,9 +2542,13 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
-  Widget _switch(String title, String subtitle, bool value, ValueChanged<bool> onChanged) => SwitchListTile(
+  Widget _switch(IconData icon, String title, String subtitle, bool value, ValueChanged<bool> onChanged) => SwitchListTile(
+    secondary: _icon(icon),
     value: value,
-    onChanged: (v) => setState(() => onChanged(v)),
+    onChanged: (v) {
+      buzz(HapticFeedback.selectionClick);
+      setState(() => onChanged(v));
+    },
     title: Text(title),
     subtitle: Text(subtitle, style: TextStyle(color: _muted, fontSize: 12)),
   );
@@ -2476,28 +2568,57 @@ class _SettingsPageState extends State<SettingsPage> {
         if (widget.embedded)
           const Padding(
             padding: EdgeInsets.fromLTRB(20, 20, 20, 0),
-            child: Text('Настройки', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+            child: Text('Настройки', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
           ),
-        _section('Протокол'),
-        _card([
-          for (final e in protocols.entries)
-            _radio(e.value, e.key, s.protocol, (v) => s.protocol = v, subtitle: _protoHints[e.key]),
-        ]),
         _section('Подключение'),
         _card([
+          _choice(
+            Symbols.vpn_lock_rounded,
+            'Протокол',
+            protocols[s.protocol]!,
+            () => [
+              for (final e in protocols.entries)
+                _radio(e.value, e.key, s.protocol, (v) => s.protocol = v, subtitle: _protoHints[e.key]),
+            ],
+          ),
+          _choice(
+            Symbols.dns_rounded,
+            'DNS',
+            dnsServers[s.dns]!.$1,
+            () => [for (final e in dnsServers.entries) _radio(e.value.$1, e.key, s.dns, (v) => s.dns = v)],
+          ),
+          _choice(
+            Symbols.network_ping_rounded,
+            'Как мерить пинг',
+            pingMethods[s.pingMethod]!.$1,
+            () => [
+              for (final e in pingMethods.entries)
+                _radio(
+                  e.value.$1,
+                  e.key,
+                  s.pingMethod,
+                  (v) => s.pingMethod = v,
+                  subtitle: e.value.$2,
+                  badge: e.key == 'nk' ? 'наш' : null,
+                ),
+            ],
+          ),
           _switch(
+            Symbols.autorenew_rounded,
             'Автопереключение',
             'Если сервер или протокол перестал отвечать — сразу перейти на рабочий',
             s.autoSwitch,
             (v) => s.autoSwitch = v,
           ),
           _switch(
-            'Российские сайты напрямую',
-            'Госуслуги, банки и .ru открываются без VPN — быстрее и без блокировок',
+            Symbols.home_pin_rounded,
+            'Сайты РФ напрямую',
+            'Госуслуги, банки и .ru на российских серверах — без VPN: быстрее и без блокировок',
             s.directRu,
             (v) => s.directRu = v,
           ),
           _switch(
+            Symbols.rocket_launch_rounded,
             'Подключаться при запуске',
             'VPN включается сам, как только открываешь приложение',
             s.autoConnect,
@@ -2506,6 +2627,7 @@ class _SettingsPageState extends State<SettingsPage> {
           if (Platform.isAndroid)
             ListTile(
               onTap: Vpn.openSystemSettings,
+              leading: _icon(Symbols.lock_rounded),
               title: const Text('Постоянный VPN и блокировка без VPN'),
               subtitle: Text(
                 'Системные настройки Android: «Постоянная VPN» и «Блокировать соединения без VPN»',
@@ -2514,30 +2636,17 @@ class _SettingsPageState extends State<SettingsPage> {
               trailing: Icon(Symbols.open_in_new_rounded, color: _muted, size: 20),
             ),
         ]),
-        _section('DNS'),
-        _card([for (final e in dnsServers.entries) _radio(e.value.$1, e.key, s.dns, (v) => s.dns = v)]),
-        _section('Пинг'),
-        _card([
-          for (final e in pingMethods.entries)
-            _radio(
-              e.value.$1,
-              e.key,
-              s.pingMethod,
-              (v) => s.pingMethod = v,
-              subtitle: e.value.$2,
-              badge: e.key == 'nk' ? 'наш' : null,
-            ),
-        ]),
         _section('Оформление'),
-        _card([_themeRow(), _colorsRow(), _wallpaperRow(), _buttonPicker()]),
-        _section('Шрифт'),
-        _card([_fontRows()]),
-        _section('Главный экран'),
         _card([
+          _themeRow(),
+          _colorsRow(),
+          _wallpaperRow(),
+          _buttonPicker(),
+          _choice(Symbols.match_case_rounded, 'Шрифт', fonts[_a.font]!.$1, () => [_fontRows()]),
           ListTile(
             onTap: widget.onEditHome,
-            leading: Icon(Symbols.edit_rounded, color: _purple),
-            title: const Text('Режим редактирования'),
+            leading: _icon(Symbols.edit_rounded),
+            title: const Text('Блоки главного экрана'),
             subtitle: Text(
               'Переставляй и скрывай блоки прямо на главном экране',
               style: TextStyle(color: _muted, fontSize: 12),
@@ -2547,18 +2656,19 @@ class _SettingsPageState extends State<SettingsPage> {
         ]),
         _section('Приложение'),
         _card([
-          SwitchListTile(
-            value: _a.haptics,
-            onChanged: (v) => _setA((a) => a.haptics = v),
-            title: const Text('Вибрация'),
-            subtitle: Text('Лёгкий отклик на нажатия и подключение', style: TextStyle(color: _muted, fontSize: 12)),
+          _switch(
+            Symbols.vibration_rounded,
+            'Вибрация',
+            'Лёгкий отклик на нажатия и подключение',
+            _a.haptics,
+            (v) => saveAppearance(_a.copy()..haptics = v),
           ),
           if (Platform.isAndroid)
             ListTile(
               onTap: () async {
                 if (!await Vpn.addTile() && mounted) _say('Открой шторку, нажми «Изменить» и перетащи NetKings наверх');
               },
-              leading: Icon(Symbols.toggle_on_rounded, color: _purple),
+              leading: _icon(Symbols.toggle_on_rounded),
               title: const Text('Кнопка в шторке'),
               subtitle: Text(
                 'Включать и выключать VPN, не открывая приложение',
@@ -2567,7 +2677,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ListTile(
             onTap: sending ? null : _suggestIcon,
-            leading: Icon(Symbols.add_photo_alternate_rounded, color: _purple),
+            leading: _icon(Symbols.add_photo_alternate_rounded),
             title: const Text('Предложить иконку'),
             subtitle: Text(
               'Пришли свою картинку — лучшие добавим в обновлении',
@@ -2578,6 +2688,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 : null,
           ),
           ListTile(
+            leading: _icon(Symbols.info_rounded),
             // no ripple, no hint: the secret field opens after 7 quick taps
             title: GestureDetector(
               behavior: HitTestBehavior.opaque,

@@ -65,6 +65,7 @@ flutter:
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/icon/icon.png
+    - assets/geoip-ru.srs
     - assets/eggs/joker.jpg
     - assets/eggs/dog.jpg
     - assets/eggs/tom.jpg

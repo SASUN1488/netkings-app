@@ -499,12 +499,17 @@ class _PillButton extends StatelessWidget {
                   : Icon(Symbols.power_settings_new_rounded, size: 30 * k, color: fg),
             ),
             SizedBox(width: 12 * k),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 250),
-              child: Text(
-                label,
-                key: ValueKey(label),
-                style: TextStyle(fontSize: 20 * k, fontWeight: FontWeight.w800, color: fg),
+            Flexible(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                child: FittedBox(
+                  key: ValueKey(label),
+                  fit: BoxFit.scaleDown, // a large system font does not push the word out of the button
+                  child: Text(
+                    label,
+                    style: TextStyle(fontSize: 20 * k, fontWeight: FontWeight.w800, color: fg),
+                  ),
+                ),
               ),
             ),
           ],

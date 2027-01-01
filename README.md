@@ -11,6 +11,9 @@ sing-box outbounds for User-Agent `NetKings/...` and the app only adds the TUN i
 - `android/app/src/main/kotlin/.../NkVpnService.kt` — VpnService with libbox (sing-box as a library).
 - `core/` — sing-box CLI for desktop, bundled next to the app by the Linux / Windows CMake install rules.
 - `packaging/` — Linux installer script and icon.
+- `assets/geoip-ru.srs` — Russian IP ranges: .ru sites on them go past the VPN. From
+  [sing-geoip](https://github.com/SagerNet/sing-geoip/tree/rule-set), 2026-12-12; update it before a release.
+  This product includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com.
 
 ## Building the native parts (not in git)
 

@@ -4,7 +4,8 @@ import 'dart:io';
 import 'settings.dart';
 import 'subscription.dart';
 
-/// Russian domains go direct (as on the servers): faster, and they pass the mobile operators' whitelists anyway.
+/// Russian domains on Russian IPs go direct (as on the servers): faster, and they pass the mobile operators'
+/// whitelists anyway. On a foreign IP they go through the VPN: direct, they would be foreign traffic for the operator.
 const _directSuffixes = ['.ru', '.su', '.xn--p1ai'];
 
 /// The core's clash API on localhost: traffic / ping / which server is in use, and forced re-tests.
@@ -29,8 +30,10 @@ int leafPingPort(Subscription sub, String leaf) => pingPort + 1 + leafTags(sub).
 
 /// Full sing-box config for the core: the subscription's outbounds + a selector on the picked country
 /// (or on one server the user picked by hand), TUN inbound (Android VpnService / desktop TUN), DNS over the tunnel.
-String buildConfig(Subscription sub, String selected, [Settings? settings, String secret = '']) {
+/// [ruIps]: path of the Russian IP list (Store.ruIps); without it nothing goes direct.
+String buildConfig(Subscription sub, String selected, [Settings? settings, String secret = '', String ruIps = '']) {
   final s = settings ?? Settings();
+  final directRu = s.directRu && ruIps.isNotEmpty;
   final groups = ['auto', ...sub.countries.map((c) => c.tag), if (leafTags(sub).contains(selected)) selected];
   final dns = dnsServers[s.dns]!.$2;
   final entryIps = {
@@ -46,7 +49,7 @@ String buildConfig(Subscription sub, String selected, [Settings? settings, Strin
         {'type': 'udp', 'tag': 'direct', 'server': '77.88.8.8'},
       ],
       'rules': [
-        if (s.directRu) {'domain_suffix': _directSuffixes, 'server': 'direct'},
+        if (directRu) {'domain_suffix': _directSuffixes, 'server': 'direct'},
       ],
       'final': 'remote',
       'strategy': 'ipv4_only',
@@ -112,8 +115,22 @@ String buildConfig(Subscription sub, String selected, [Settings? settings, Strin
         {'action': 'sniff'},
         {'protocol': 'dns', 'action': 'hijack-dns'},
         {'ip_is_private': true, 'outbound': 'direct'},
-        if (s.directRu) {'domain_suffix': _directSuffixes, 'outbound': 'direct'},
+        // a logical rule: inside one plain rule the core joins domains and IPs with OR
+        if (directRu)
+          {
+            'type': 'logical',
+            'mode': 'and',
+            'rules': [
+              {'domain_suffix': _directSuffixes},
+              {'rule_set': 'ru-ips'},
+            ],
+            'outbound': 'direct',
+          },
       ],
+      if (directRu)
+        'rule_set': [
+          {'type': 'local', 'tag': 'ru-ips', 'format': 'binary', 'path': ruIps},
+        ],
       'final': 'proxy',
       'auto_detect_interface': true,
       'default_domain_resolver': 'direct',

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -25,6 +26,8 @@ class Subscription {
   bool get active => raw['active'] == true;
   DateTime? get expires =>
       raw['expires'] == null ? null : DateTime.fromMillisecondsSinceEpoch((raw['expires'] as int) * 1000);
+  /// Over, or in its last 3 days: the home screen brings the renewal card up.
+  bool get ending => !active || notice != null || (expires?.difference(DateTime.now()).inDays ?? 3) < 3;
   List<dynamic> get outbounds => raw['outbounds'] as List<dynamic>? ?? [];
   List<Country> get countries => [
     for (final c in raw['countries'] as List<dynamic>? ?? [])
@@ -69,6 +72,21 @@ class Store {
     final secret = running ?? List.generate(24, (_) => r.nextInt(36).toRadixString(36)).join();
     await write('core_secret', secret);
     return secret;
+  }
+
+  /// The bundled list of Russian IPs as a file for the core. Written only when it changed and in one step (a running
+  /// core reads it too); '' when it cannot be written: then .ru sites go through the VPN as well.
+  static Future<String> ruIps() async {
+    final list = Uint8List.sublistView(await rootBundle.load('assets/geoip-ru.srs'));
+    final f = await _file('geoip-ru.srs');
+    try {
+      if (!await f.exists() || !listEquals(await f.readAsBytes(), list)) {
+        await (await File('${f.path}.new').writeAsBytes(list, flush: true)).rename(f.path);
+      }
+      return f.path;
+    } on FileSystemException {
+      return '';
+    }
   }
 
   /// Android: the config NkVpnService starts with when nobody hands it one (Quick Settings tile, always-on VPN).
