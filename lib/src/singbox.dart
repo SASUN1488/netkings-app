@@ -155,8 +155,9 @@ String buildConfig(
 /// The subscription's outbounds; with a fixed protocol the urltest groups keep only that protocol's servers
 /// (a country without it keeps all of them). Every group drops the connections of a server it leaves, so
 /// apps reconnect through the new one at once.
-/// The order matters: the core starts with a group's first server and leaves it only for one that is faster by the
-/// group's tolerance (150 ms, so that it does not hop around), so [fastest] go first.
+/// The order matters: the core starts with a group's first server, so [fastest] go first. It leaves it only for one
+/// that is faster by the tolerance, in its own measure (new connections, 3-4 round trips: not the pings of the
+/// list). So that is high: the choice is the app's, the core only flees from a dead or hopeless server.
 List<Map<String, dynamic>> _outbounds(Subscription sub, String protocol, List<String> fastest) {
   final out = <Map<String, dynamic>>[];
   for (final o in sub.outbounds) {
@@ -166,6 +167,7 @@ List<Map<String, dynamic>> _outbounds(Subscription sub, String protocol, List<St
       final only = protocol == 'auto' ? all : all.where((t) => protocolOf(t) == protocol).toList();
       final use = only.isEmpty ? all : only;
       m['outbounds'] = [...fastest.where(use.contains), ...use.where((t) => !fastest.contains(t))];
+      m['tolerance'] = 1000;
       m['interrupt_exist_connections'] = true;
     }
     out.add(m);

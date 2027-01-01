@@ -89,8 +89,9 @@ String fakeSubscription({int days = 12}) {
 
 /// The core's local API on its real port: every server answers but one, a minute of traffic is already there.
 class FakeApi {
-  final String leaf; // what the core's «auto» uses
-  FakeApi([this.leaf = 'fi-av2-main']);
+  String leaf; // what the core's «auto» uses
+  final Map<String, int> delays; // of some servers, the others get made-up ones
+  FakeApi([this.leaf = 'fi-av2-main', this.delays = const {}]);
   late final HttpServer _server;
   final _rnd = Random(7);
 
@@ -128,7 +129,7 @@ class FakeApi {
         if (tag == 'se-av1-lte') {
           r.response.statusCode = 504;
         } else {
-          body = {'delay': 120 + (tag.hashCode % 9) * 60};
+          body = {'delay': delays[tag] ?? 120 + (tag.hashCode % 9) * 60};
         }
       }
       r.response.write(jsonEncode(body));

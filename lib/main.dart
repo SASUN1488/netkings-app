@@ -14,7 +14,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'src/appearance.dart';
 import 'src/apps_page.dart';
+import 'src/brand_title.dart';
 import 'src/celebrate.dart';
+import 'src/fold_transition.dart';
 import 'src/idea.dart';
 import 'src/monitor.dart';
 import 'src/net_check.dart';
@@ -92,9 +94,22 @@ ThemeData appTheme(Brightness b) {
     textTheme: text,
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: s.inverseSurface,
-      contentTextStyle: text.bodyMedium?.copyWith(color: s.onInverseSurface),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      backgroundColor: s.surfaceContainerHighest,
+      contentTextStyle: text.bodyMedium?.copyWith(color: s.onSurface),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: BoxDecoration(
+        color: s.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 18, offset: Offset(0, 6))],
+      ),
+      textStyle: text.bodyMedium?.copyWith(color: s.onSurface, fontSize: 13, height: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+    ),
+    pageTransitionsTheme: PageTransitionsTheme(
+      builders: {for (final p in TargetPlatform.values) p: const FoldTransitions()},
     ),
     // Material Symbols a bit heavier, to sit with the bold text
     iconTheme: IconThemeData(color: s.onSurfaceVariant, weight: 500, opticalSize: 24),
@@ -149,7 +164,7 @@ class _NetKingsAppState extends State<NetKingsApp> with WidgetsBindingObserver {
               systemNavigationBarIconBrightness: icons,
             ),
             child: w == null
-                ? child!
+                ? ColoredBox(color: _bg, child: child!) // seen while one page turns into another
                 : Stack(
                     fit: StackFit.expand,
                     children: [
@@ -171,6 +186,8 @@ class _NetKingsAppState extends State<NetKingsApp> with WidgetsBindingObserver {
 /// Tests put a fake here.
 @visibleForTesting
 Vpn Function() makeVpn = Vpn.new;
+@visibleForTesting
+Future<Subscription> Function(String url) loadSubscription = fetchSubscription;
 @visibleForTesting
 Future<String?> Function(List<(String, int)> entries, {required bool vpnOn}) checkNet = netProblem;
 
@@ -198,7 +215,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
   bool byPing = false; // the server list sorted by ping, in [_order]
   List<String> _order = [];
   List<String> _fastest = []; // the servers that answered the last test, the best first: «Автовыбор» starts with them
-  bool _movedToFaster = false; // once per connection
+  bool _moving = false; // to a faster server: the pings just measured stay, no new test (it would shuffle the list)
   String? _country; // the servers tab shows only this country
   bool _restarting = false, _restartAgain = false;
   VpnState _was = VpnState.stopped;
@@ -218,7 +235,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
   // the watchdog gave up on the picked protocol / country / server: a wider pick until the user connects again
   bool _protoFallback = false, _countryFallback = false;
   String? message;
-  DateTime? _lastFetch, _lastUpdateCheck;
+  DateTime? _lastFetch, _lastUpdateCheck, _lastAnswer;
 
   @override
   void initState() {
@@ -283,10 +300,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
     }
   }
 
-  Future<void> _checkUpdate() async {
+  /// An answer is good for 5 minutes: the title is fun to tap, and GitHub takes 60 questions an hour from one address
+  /// (everybody on the same VPN server has the same one).
+  Future<UpdateAnswer> _checkUpdate() async {
+    final at = _lastAnswer;
+    if (at != null && DateTime.now().difference(at) < const Duration(minutes: 5)) return (ok: true, update: update);
     _lastUpdateCheck = DateTime.now();
-    final u = await checkUpdate();
-    if (mounted) setState(() => update = u);
+    try {
+      final u = await checkUpdate();
+      _lastAnswer = DateTime.now();
+      if (mounted) setState(() => update = u);
+      return (ok: true, update: u);
+    } catch (_) {
+      return (ok: false, update: null);
+    }
   }
 
   Future<void> _install() async {
@@ -326,12 +353,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
             )
             ..addListener(_onMonitor)
             ..start();
-      _testSoon();
+      if (!_moving) _testSoon();
     } else if (vpn.state == VpnState.stopped && monitor != null) {
       monitor!.dispose();
       monitor = null;
       // numbers from the tunnel are meaningless without it: "—" until the next connect (direct ones stay)
-      if (!isDirectPing(settings.pingMethod)) pings = {};
+      if (!_moving && !isDirectPing(settings.pingMethod)) pings = {};
     }
     _flow();
     setState(() {});
@@ -440,12 +467,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
       if (!silent) message = null;
     });
     try {
-      final s = await fetchSubscription(url);
+      final s = await loadSubscription(url);
       _lastFetch = DateTime.now();
       final before = sub;
       setState(() => sub = s);
       if (_changing) {
-        _changeSub(false);
+        if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
         if (before?.url != url) pings = {};
         await _goTab(0);
       }
@@ -493,7 +520,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
       setState(() => message = s.notice ?? 'Подписка не активна');
       return;
     }
-    _protoFallback = _countryFallback = _movedToFaster = false;
+    _protoFallback = _countryFallback = false;
     setState(() => message = null);
     if (!await vpn.start(_config())) {
       setState(() => message = vpn.error ?? 'Нужно разрешить VPN-подключение');
@@ -638,21 +665,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
     if (answered.isEmpty) return;
     _fastest = answered;
     await Store.write('fastest', answered.join(','));
-    if (asked || !_movedToFaster) await _moveToFaster();
+    await _moveToFaster(asked: asked);
   }
 
-  /// «Автовыбор» is on a server clearly slower than the best of the list: over to that one. The core itself starts
-  /// with the first server it knows and is in no hurry to leave it. By itself once per connection, and after every
-  /// test the user asked for.
-  Future<void> _moveToFaster() async {
-    final now = pings[monitor?.leaf];
-    if (_manual || _countryFallback || now == null || vpn.state != VpnState.started) return;
+  /// «Автовыбор»: over to the best server of the list. By itself only for a real gain (pings tremble by a few ms, and
+  /// every move drops the connections); after a test the user asked for, to the very first one.
+  Future<void> _moveToFaster({required bool asked}) async {
+    if (_manual || _countryFallback) return;
+    final m = monitor, leaf = await m?.currentLeaf();
+    if (leaf == null || monitor != m || vpn.state != VpnState.started) return;
     final any = settings.protocol == 'auto' || _protoFallback;
     final best = _fastest.where((l) => any || protocolOf(l) == settings.protocol).firstOrNull;
-    if (best == null || pings[best]! + max(20, now ~/ 5) > now) return;
-    _movedToFaster = true;
+    final now = pings[leaf]; // null: the server in use did not answer the test
+    if (best == null || best == leaf || (now != null && now - pings[best]! < (asked ? 1 : 15))) return;
     _toast('Нашёл сервер быстрее: ${_leafLabel(best)}, ${pings[best]} мс');
+    _moving = true;
     await _restart();
+    _moving = false;
+    if (mounted && vpn.state != VpnState.started && !isDirectPing(settings.pingMethod)) setState(() => pings = {});
   }
 
   /// The order for «по пингу»: the fastest first, then untested, then silent ones. Set when a test is done, not
@@ -714,11 +744,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
     setState(() {});
   }
 
-  /// Настройки → «Другая подписка»: the welcome screen over the app. The old one stays until the new one is loaded.
-  void _changeSub(bool on) => setState(() {
-    _changing = on;
-    message = null;
-  });
+  /// Настройки → «Другая подписка». The old one stays until the new one is loaded: [_load] closes the page then.
+  Future<void> _changeSub(BuildContext row) async {
+    _changing = true;
+    await unfold<void>(row, (_) => _ChangeSubPage(onLink: _change, onBot: () => _open(_shopBot)));
+    _changing = false;
+  }
+
+  /// null = the subscription is changed, else why not.
+  Future<String?> _change(String text) async {
+    final before = sub;
+    await _importLink(text);
+    if (!identical(sub, before)) return null;
+    final why = message;
+    setState(() => message = null);
+    return why;
+  }
 
   Future<void> _showProtection() => showModalBottomSheet<void>(
     context: context,
@@ -751,28 +792,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
   Widget build(BuildContext context) {
     if (loading) return Scaffold(body: Center(child: CircularProgressIndicator()));
     final s = sub;
-    if (s == null || _changing) {
-      return PopScope(
-        canPop: s == null,
-        onPopInvokedWithResult: (didPop, _) => didPop ? null : _changeSub(false),
-        child: Scaffold(
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              _Ambient(color: _purple, level: .2),
-              SafeArea(
-                child: _column(
-                  _Welcome(
-                    onLink: _importLink,
-                    onBot: () => _open(_shopBot),
-                    onBack: s == null ? null : () => _changeSub(false),
-                    busy: refreshing,
-                    message: message,
-                  ),
-                ),
+    if (s == null) {
+      return Scaffold(
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            _Ambient(color: _purple, level: .2),
+            SafeArea(
+              child: _column(
+                _Welcome(onLink: _importLink, onBot: () => _open(_shopBot), busy: refreshing, message: message),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     }
@@ -816,10 +847,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
                         subUrl: s.url,
                         embedded: true,
                         update: update,
-                        onCheckUpdate: () async {
-                          await _checkUpdate();
-                          return update;
-                        },
+                        onCheckUpdate: _checkUpdate,
                         onInstall: () {
                           _goTab(0);
                           _install();
@@ -828,7 +856,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
                           await _goTab(0);
                           if (mounted) setState(() => editing = true);
                         },
-                        onChangeSub: () => _changeSub(true),
+                        onChangeSub: _changeSub,
                         onProtection: _showProtection,
                       ),
                       _ => editing ? _editMain(s) : _main(s),
@@ -845,12 +873,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
   }
 
   bool get _on => vpn.state == VpnState.started;
-
-  /// A wide desktop window: the page stays a column in the middle.
-  Widget _column(Widget page) => Align(
-    alignment: Alignment.topCenter,
-    child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560), child: page),
-  );
 
   /// The speed chips / graph to the state they should be in, as a spring (from wherever they are now).
   void _flow() {
@@ -880,6 +902,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
     monitor: monitor,
     since: vpn.since,
     onTap: _toggleSpeed,
+    onCheckUpdate: _checkUpdate,
   );
 
   /// The open graph takes some room from the connect button: it shrinks, and wobbles with the spring.
@@ -1143,9 +1166,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, SingleTickerPr
         ? chip
         : Tooltip(
             // NK Ping: where the time goes — the user's own internet or the VPN
-            message:
-                '${m!.pingToServer} мс — от тебя до сервера (твой интернет)\n${PingResult(m.ping!, m.pingToServer).beyond} мс — дальше по VPN до сайта',
+            richMessage: TextSpan(
+              children: [
+                TextSpan(
+                  text: '${m!.pingToServer} мс',
+                  style: TextStyle(color: _purple, fontWeight: FontWeight.w800),
+                ),
+                const TextSpan(text: '  до сервера, твой интернет\n'),
+                TextSpan(
+                  text: '${PingResult(m.ping!, m.pingToServer).beyond} мс',
+                  style: TextStyle(color: _green, fontWeight: FontWeight.w800),
+                ),
+                const TextSpan(text: '  дальше по VPN до сайта'),
+              ],
+            ),
             triggerMode: TooltipTriggerMode.tap,
+            showDuration: const Duration(seconds: 4),
             child: chip,
           );
   }
@@ -2286,10 +2322,10 @@ class SettingsPage extends StatefulWidget {
   final Settings settings;
   final String subUrl; // «Предложить иконку» sends to the subscription's server
   final Update? update;
-  final Future<Update?> Function() onCheckUpdate;
+  final Future<UpdateAnswer> Function() onCheckUpdate;
   final VoidCallback onInstall;
   final VoidCallback? onEditHome; // Главный экран → «Режим редактирования»
-  final VoidCallback? onChangeSub;
+  final void Function(BuildContext row)? onChangeSub;
   final VoidCallback? onProtection;
   final bool embedded; // a tab of the home screen (no app bar, nothing to pop)
   const SettingsPage({
@@ -2314,6 +2350,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Update? update;
   bool checking = false;
   String? checked;
+
   final _taps = <DateTime>[]; // the secret: 7 taps on the version line within 3 s
   bool sending = false; // an icon idea is on its way
 
@@ -2682,6 +2719,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     update = widget.update;
+    if (Platform.isAndroid) unawaited(warmApps(s.bypass));
   }
 
   Widget _section(String title) => Padding(
@@ -2879,19 +2917,21 @@ class _SettingsPageState extends State<SettingsPage> {
             (v) => s.directRu = v,
           ),
           if (Platform.isAndroid)
-            ListTile(
-              onTap: () async {
-                final picked = {...s.bypass};
-                await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => AppsPage(picked: picked)));
-                if (mounted) setState(() => s.bypass = picked.toList());
-              },
-              leading: _icon(Symbols.alt_route_rounded),
-              title: const Text('Приложения мимо VPN'),
-              subtitle: Text(
-                s.bypass.isEmpty ? 'Банки, доставка и всё, что ругается на VPN' : 'Выбрано: ${s.bypass.length}',
-                style: TextStyle(color: _muted, fontSize: 12),
+            Builder(
+              builder: (row) => ListTile(
+                onTap: () async {
+                  final picked = {...s.bypass};
+                  await unfold<void>(row, (_) => AppsPage(picked: picked));
+                  if (mounted) setState(() => s.bypass = picked.toList());
+                },
+                leading: _icon(Symbols.alt_route_rounded),
+                title: const Text('Приложения мимо VPN'),
+                subtitle: Text(
+                  s.bypass.isEmpty ? 'Банки, доставка и всё, что ругается на VPN' : 'Выбрано: ${s.bypass.length}',
+                  style: TextStyle(color: _muted, fontSize: 12),
+                ),
+                trailing: Icon(Symbols.chevron_right_rounded, color: _muted),
               ),
-              trailing: Icon(Symbols.chevron_right_rounded, color: _muted),
             ),
           _switch(
             Symbols.rocket_launch_rounded,
@@ -2963,11 +3003,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                 : null,
           ),
-          ListTile(
-            onTap: widget.onChangeSub,
-            leading: _icon(Symbols.swap_horiz_rounded),
-            title: const Text('Другая подписка'),
-            subtitle: Text('Войти по другой ссылке из бота', style: TextStyle(color: _muted, fontSize: 12)),
+          Builder(
+            builder: (row) => ListTile(
+              onTap: () => widget.onChangeSub?.call(row),
+              leading: _icon(Symbols.swap_horiz_rounded),
+              title: const Text('Другая подписка'),
+              subtitle: Text('Войти по другой ссылке из бота', style: TextStyle(color: _muted, fontSize: 12)),
+              trailing: Icon(Symbols.chevron_right_rounded, color: _muted),
+            ),
           ),
           ListTile(
             leading: _icon(Symbols.info_rounded),
@@ -2995,12 +3038,12 @@ class _SettingsPageState extends State<SettingsPage> {
                         ? null
                         : () async {
                             setState(() => checking = true);
-                            final u = await widget.onCheckUpdate();
+                            final a = await widget.onCheckUpdate();
                             if (mounted) {
                               setState(() {
                                 checking = false;
-                                update = u;
-                                checked = u == null ? 'Последняя версия' : null;
+                                update = a.update ?? update;
+                                checked = a.ok ? 'Последняя версия' : 'Не получилось проверить';
                               });
                             }
                           },
@@ -3019,6 +3062,61 @@ class _SettingsPageState extends State<SettingsPage> {
             body: list,
           );
   }
+}
+
+/// A wide desktop window: the page stays a column in the middle.
+Widget _column(Widget page) => Align(
+  alignment: Alignment.topCenter,
+  child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560), child: page),
+);
+
+/// «Другая подписка»: the welcome screen with a way back.
+class _ChangeSubPage extends StatefulWidget {
+  final Future<String?> Function(String) onLink; // null = done, else why not
+  final VoidCallback onBot;
+  const _ChangeSubPage({required this.onLink, required this.onBot});
+
+  @override
+  State<_ChangeSubPage> createState() => _ChangeSubPageState();
+}
+
+class _ChangeSubPageState extends State<_ChangeSubPage> {
+  bool _busy = false;
+  String? _message;
+
+  Future<void> _add(String link) async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    final why = await widget.onLink(link);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _message = why;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Stack(
+      fit: StackFit.expand,
+      children: [
+        _Ambient(color: _purple, level: .2),
+        SafeArea(
+          child: _column(
+            _Welcome(
+              onLink: _add,
+              onBot: widget.onBot,
+              onBack: () => Navigator.of(context).pop(),
+              busy: _busy,
+              message: _message,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _Welcome extends StatefulWidget {

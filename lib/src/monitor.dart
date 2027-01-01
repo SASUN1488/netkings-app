@@ -162,6 +162,15 @@ class Monitor extends ChangeNotifier {
     return (group, now ?? group);
   }
 
+  /// The server the core uses right now; null while it does not answer.
+  Future<String?> currentLeaf() async {
+    try {
+      return (await _current()).$2;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Through the server in use itself: a failed test also makes the core forget that server's last result,
   /// so the group re-test below really checks it again (and leaves it).
   Future<int?> _ping(String? via) async {

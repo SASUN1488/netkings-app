@@ -262,6 +262,80 @@ void main() {
       await t.runAsync(api.stop);
     });
 
+    for (final wall in [false, true]) {
+      testWidgets('pages fold ${wall ? 'on a wallpaper' : 'light'}', (t) async {
+        final n = wall ? 'wall' : 'light';
+        if (wall) {
+          look.value = looks.values.first;
+          addTearDown(() => look.value = null);
+        } else {
+          appearance.value = Appearance()..mode = 'light';
+        }
+        colorsVersion.value++;
+        await open(t);
+        await live(t, 1000);
+        if (wall) {
+          await t.runAsync(() => precacheImage(look.value!.image, t.element(find.byType(Home))));
+          await live(t, 800);
+        }
+        await t.tap(find.text('Настройки'));
+        await live(t, 800);
+        await t.scrollUntilVisible(find.text('Другая подписка'), 300, scrollable: find.byType(Scrollable).first);
+        await live(t, 300);
+        await t.tap(find.text('Другая подписка'));
+        for (var i = 0; i <= 7; i++) {
+          await t.pump(Duration(milliseconds: i == 0 ? 0 : 60));
+          if (i > 0) await snap('fold_${n}_open_$i');
+        }
+        await live(t, 900);
+        await t.tap(find.byTooltip('Назад'));
+        for (var i = 0; i <= 6; i++) {
+          await t.pump(Duration(milliseconds: i == 0 ? 0 : 60));
+          if (i > 0) await snap('fold_${n}_shut_$i');
+        }
+        await close(t);
+      });
+    }
+
+    testWidgets('title, tooltip, toast', (t) async {
+      final api = FakeApi();
+      await t.runAsync(api.start);
+      await open(t);
+      vpn.go(VpnState.started);
+      await live(t, 7000);
+      await t.tap(find.text('NetKings'));
+      await t.pump();
+      for (final (i, ms) in [150, 200, 900, 300].indexed) {
+        await live(t, ms);
+        await snap('title_$i');
+      }
+      ScaffoldMessenger.of(t.element(find.byType(PowerButton))).showSnackBar(
+        const SnackBar(content: Text('Нашёл сервер быстрее: Финляндия · main, 178 мс')),
+      );
+      await live(t, 600);
+      await snap('toast');
+      await t.pumpWidget(
+        MaterialApp(
+          theme: appTheme(Brightness.dark),
+          home: const Scaffold(
+            body: Center(
+              child: Tooltip(
+                triggerMode: TooltipTriggerMode.tap,
+                richMessage: TextSpan(text: '65 мс  до сервера, твой интернет\n113 мс  дальше по VPN до сайта'),
+                child: Text('178 мс'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('178 мс'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/tooltip.png'));
+      await close(t);
+      await t.runAsync(api.stop);
+    });
+
     testWidgets('confetti, no internet, another subscription', (t) async {
       final was = checkNet;
       addTearDown(() => checkNet = was);
@@ -362,7 +436,7 @@ void main() {
         settings: Settings(),
         subUrl: 'https://example.invalid/sub/0',
         update: null,
-        onCheckUpdate: () async => null,
+        onCheckUpdate: () async => (ok: true, update: null),
         onInstall: () {},
         embedded: true,
       ),

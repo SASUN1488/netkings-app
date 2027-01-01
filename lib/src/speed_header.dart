@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import 'appearance.dart';
+import 'brand_title.dart';
 import 'monitor.dart';
 import 'rolling_text.dart';
 import 'secrets.dart';
@@ -28,6 +29,7 @@ class SpeedHeader extends StatefulWidget {
   final Monitor? monitor;
   final DateTime? since;
   final VoidCallback onTap;
+  final Future<UpdateAnswer> Function() onCheckUpdate; // a tap on the title
   const SpeedHeader({
     super.key,
     required this.open,
@@ -36,6 +38,7 @@ class SpeedHeader extends StatefulWidget {
     required this.monitor,
     required this.since,
     required this.onTap,
+    required this.onCheckUpdate,
   });
 
   @override
@@ -135,20 +138,7 @@ class _SpeedHeaderState extends State<SpeedHeader> {
               alignment: Alignment.centerLeft,
               scaleX: 1 + jelly,
               scaleY: 1 - jelly,
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  children: [
-                    Image.asset('assets/icon/icon.png', width: 30, height: 30, filterQuality: FilterQuality.medium),
-                    const SizedBox(width: 10),
-                    const Text(
-                      'NetKings',
-                      style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: .2),
-                    ),
-                  ],
-                ),
-              ),
+              child: BrandTitle(check: widget.onCheckUpdate),
             ),
           ),
           Positioned.fill(

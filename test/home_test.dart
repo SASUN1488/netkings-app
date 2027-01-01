@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -5,11 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netkings/main.dart';
 import 'package:netkings/src/apps_page.dart';
+import 'package:netkings/src/brand_title.dart';
 import 'package:netkings/src/power_button.dart';
 import 'package:netkings/src/protection_sheet.dart';
 import 'package:netkings/src/secrets.dart';
 import 'package:netkings/src/speed_header.dart';
 import 'package:netkings/src/subscription.dart';
+import 'package:netkings/src/update.dart';
 import 'package:netkings/src/vpn.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -149,52 +152,123 @@ void main() {
     await close(t);
   });
 
-  testWidgets('another subscription: the way back keeps the old one', (t) async {
+  testWidgets('another subscription: a page with a way back, the old one stays until the new one is there', (t) async {
+    addTearDown(() => loadSubscription = fetchSubscription);
     await open(t, fakeSubscription());
     final before = files.get('sub.json');
+    Future<void> enter() async {
+      await t.tap(find.text('Другая подписка'));
+      await live(t, 700);
+      expect(find.text('Главная'), findsNothing);
+    }
+
     await t.tap(find.text('Настройки'));
     await live(t, 600);
     await t.scrollUntilVisible(find.text('Другая подписка'), 300, scrollable: find.byType(Scrollable).first);
-    await t.tap(find.text('Другая подписка'));
-    await live(t, 400);
-    expect(find.text('Главная'), findsNothing);
+    await enter();
     await t.enterText(find.byType(TextField), 'https://127.0.0.1:1/sub/other');
     await t.tap(find.text('Добавить'));
     await live(t, 1000);
     expect(find.textContaining('Не удалось загрузить подписку'), findsOneWidget); // and still here
     await t.tap(find.byTooltip('Назад'));
-    await live(t, 400);
+    await live(t, 700);
     expect(find.text('Главная'), findsOneWidget);
-    await t.tap(find.text('Другая подписка'));
-    await live(t, 400);
+    expect(find.text('Подключение'), findsOneWidget); // in the settings, where it was left
+    await enter();
     await t.binding.handlePopRoute(); // Android's own back does the same
-    await live(t, 400);
+    await live(t, 700);
     expect(find.text('Главная'), findsOneWidget);
     expect(files.get('sub.json'), before);
+
+    await enter();
+    loadSubscription = (url) async => Subscription(url, jsonDecode(fakeSubscription(days: 1)) as Map<String, dynamic>);
+    await t.enterText(find.byType(TextField), 'https://127.0.0.1:1/sub/other');
+    await t.tap(find.text('Добавить'));
+    await live(t, 1200);
+    expect(find.text('Главная'), findsOneWidget);
+    expect(find.byType(PowerButton), findsOneWidget); // on the home tab
+    expect(find.textContaining('🎉'), findsNothing); // another one is not a renewal
     await close(t);
   });
 
-  testWidgets('auto-pick moves to the fastest server of the list, once; a finger on the graph shows that second', (
-    t,
-  ) async {
-    final api = FakeApi('pl-av2-main'), vpn = FakeVpn(); // 540 ms, the best one: 120 ms
+  testWidgets('a tap on the title checks for updates and shows the answer for a moment', (t) async {
+    var asked = 0;
+    UpdateAnswer answer = (ok: true, update: null);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 160,
+            height: 44,
+            child: BrandTitle(
+              check: () async {
+                asked++;
+                return answer;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final (a, text) in [
+      ((ok: true, update: null), 'Последняя\nверсия'),
+      ((ok: true, update: Update('9.9.9', '', '', '', 0)), 'Есть новая\nверсия 9.9.9'),
+      ((ok: false, update: null), 'Не получилось\nпроверить'),
+    ]) {
+      answer = a;
+      final n = asked;
+      await t.tap(find.byType(BrandTitle));
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text('Проверяю…'), findsOneWidget);
+      await t.tap(find.byType(BrandTitle)); // one question at a time
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text(text), findsOneWidget);
+      await t.pump(const Duration(seconds: 3));
+      await t.pumpAndSettle();
+      expect(find.text('NetKings'), findsOneWidget);
+      expect(asked, n + 1);
+    }
+  });
+
+  testWidgets('auto-pick is on the first server of the list; a finger on the graph shows that second', (t) async {
+    final delays = {
+      for (final c in ['fi', 'se', 'pl'])
+        for (final e in ['av1', 'av2'])
+          for (final p in ['main', 'grpc', 'lte']) '$c-$e-$p': 400,
+      'fi-av2-main': 178,
+      'pl-av1-main': 220,
+    };
+    final api = FakeApi('pl-av1-main', delays), vpn = FakeVpn();
+    Future<void> configs(int n) async {
+      for (var i = 0; i < 300 && vpn.configs.length < n; i++) {
+        await live(t, 50);
+      }
+      expect(vpn.configs.length, n);
+    }
+
+    List order() => (vpn.configs.last['outbounds'] as List).firstWhere((o) => o['tag'] == 'auto')['outbounds'] as List;
+
     await t.runAsync(api.start);
     await open(t, fakeSubscription(), vpn: vpn);
     await t.tap(find.byType(PowerButton));
-    for (var i = 0; i < 300 && vpn.configs.length < 2; i++) {
-      await live(t, 50);
-    }
-    final order = (vpn.configs.last['outbounds'] as List).firstWhere((o) => o['tag'] == 'auto')['outbounds'] as List;
-    expect(vpn.configs.first['outbounds'].toString(), isNot(vpn.configs.last['outbounds'].toString()));
-    expect(files.get('fastest')!.split(','), [
-      for (final l in order)
-        if (l != 'se-av1-lte') l,
-    ]); // it never answers
-    expect(order.last, 'se-av1-lte');
+    await configs(2);
     expect(vpn.picked, 'auto');
+    expect(order().first, 'fi-av2-main');
+    expect(order().last, 'se-av1-lte'); // it never answers
+    expect(files.get('fastest'), startsWith('fi-av2-main,pl-av1-main,'));
     expect(find.textContaining('Нашёл сервер быстрее'), findsOneWidget);
-    await live(t, 12000); // connected again and tested again: it stays (the fake core still names the slow one)
+    api.leaf = 'fi-av2-main';
+    delays['se-av1-main'] = 170;
+    await live(t, 8000); // no new test by itself: it would put another server first
     expect(vpn.configs.length, 2);
+    expect(find.text('178 мс'), findsWidgets);
+
+    await t.tap(find.byTooltip('Проверить пинг')); // asked for: any gain counts
+    await configs(3);
+    expect(order().first, 'se-av1-main');
+    api.leaf = 'se-av1-main';
+    await live(t, 1500);
 
     await t.tap(find.bySemanticsLabel('Развернуть график скорости'));
     await live(t, 1500);

@@ -35,7 +35,7 @@ Future<String> _assetSuffix() async {
   return (d?['abi'] ?? '').contains('arm64') ? '-android-arm64.apk' : '-android-armv7.apk';
 }
 
-/// null = up to date (or GitHub is unreachable: nothing to show then).
+/// null = up to date; throws when GitHub cannot be asked.
 Future<Update?> checkUpdate() async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   try {
@@ -45,7 +45,7 @@ Future<Update?> checkUpdate() async {
       ..set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
     final resp = await req.close().timeout(const Duration(seconds: 15));
     final body = await resp.transform(utf8.decoder).join();
-    if (resp.statusCode != 200) return null;
+    if (resp.statusCode != 200) throw HttpException('GitHub: ${resp.statusCode}');
     final r = jsonDecode(body) as Map<String, dynamic>;
     final v = (r['tag_name'] as String? ?? '').replaceFirst('v', '');
     if (!newer(v, appVersion)) return null;
@@ -56,8 +56,6 @@ Future<Update?> checkUpdate() async {
         return Update(v, r['html_url'] as String, a['browser_download_url'] as String, name, (a['size'] as num).toInt());
       }
     }
-    return null;
-  } catch (_) {
     return null;
   } finally {
     client.close(force: true);
