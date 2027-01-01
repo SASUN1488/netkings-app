@@ -6,9 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netkings/main.dart';
+import 'package:netkings/src/speed_header.dart';
+import 'package:netkings/src/protection_sheet.dart';
+import 'package:netkings/src/celebrate.dart';
+import 'package:netkings/src/apps_page.dart';
 import 'package:netkings/src/appearance.dart';
 import 'package:netkings/src/news.dart';
 import 'package:netkings/src/power_button.dart';
+import 'package:netkings/src/secrets.dart';
 import 'package:netkings/src/settings.dart';
 import 'package:netkings/src/vpn.dart';
 // ignore: depend_on_referenced_packages
@@ -111,11 +116,42 @@ void main() {
       await t.runAsync(api.stop);
     });
 
+    testWidgets('speed and nav flow', (t) async {
+      final api = FakeApi();
+      await t.runAsync(api.start);
+      await open(t);
+      vpn.go(VpnState.started);
+      await live(t, 7000);
+      await snap('flow_0');
+      await t.tap(find.bySemanticsLabel('Развернуть график скорости'));
+      for (var i = 1; i <= 8; i++) {
+        await t.pump(Duration(milliseconds: i == 1 ? 0 : 55));
+        if (i > 1) await snap('flow_open_$i');
+      }
+      await live(t, 1500);
+      await snap('flow_9');
+      await t.tap(find.bySemanticsLabel('Свернуть график скорости'));
+      for (var i = 1; i <= 8; i++) {
+        await t.pump(Duration(milliseconds: i == 1 ? 0 : 55));
+        if (i > 1) await snap('flow_shut_$i');
+      }
+      await live(t, 1000);
+      await t.tap(find.text('Настройки'));
+      for (var i = 1; i <= 7; i++) {
+        await t.pump(Duration(milliseconds: i == 1 ? 0 : 70));
+        if (i > 1) await snap('nav_$i');
+      }
+      await close(t);
+      await t.runAsync(api.stop);
+    });
+
     for (final (mode, colors, button) in [('light', 'netkings', 'shape'), ('amoled', 'orange', 'slide')]) {
       testWidgets('on $mode', (t) async {
         final api = FakeApi();
         await t.runAsync(api.start);
-        files.put('servers_collapsed', '1');
+        files
+          ..put('servers_collapsed', '1')
+          ..put('speed_open', '1');
         await open(t);
         await t.runAsync(
           () => saveAppearance(
@@ -140,6 +176,51 @@ void main() {
       await close(t);
     });
 
+    testWidgets('small phone, large font, edit mode', (t) async {
+      final api = FakeApi();
+      await t.runAsync(api.start);
+      files.put('speed_open', '1');
+      t.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await open(t, size: const Size(340, 700));
+      await live(t, 900);
+      await snap('small_off');
+      vpn.go(VpnState.started);
+      await live(t, 7000);
+      await snap('small_open');
+      await t.tap(find.bySemanticsLabel('Свернуть график скорости'));
+      await live(t, 1200);
+      await snap('small_shut');
+      await t.tap(find.text('Настройки'));
+      await live(t, 800);
+      await t.scrollUntilVisible(find.text('Другая подписка'), 300, scrollable: find.byType(Scrollable).first);
+      await live(t, 300);
+      await snap('small_settings');
+      await t.scrollUntilVisible(find.text('Блоки главного экрана'), -300, scrollable: find.byType(Scrollable).first);
+      await live(t, 300);
+      await t.tap(find.text('Блоки главного экрана'));
+      await live(t, 1200);
+      await snap('small_edit');
+      await close(t);
+      await t.runAsync(api.stop);
+    });
+
+    testWidgets('on a wallpaper', (t) async {
+      final api = FakeApi();
+      await t.runAsync(api.start);
+      files.put('speed_open', '1');
+      addTearDown(() => look.value = null);
+      await open(t);
+      vpn.go(VpnState.started);
+      for (final l in looks.values.take(2)) {
+        look.value = l;
+        await live(t, 4000);
+        await snap('wall_${l.id}');
+      }
+      await close(t);
+      await t.runAsync(api.stop);
+    });
+
     testWidgets('last days, settings and a sheet', (t) async {
       await open(t, days: 1);
       await live(t, 1200);
@@ -152,6 +233,104 @@ void main() {
       await snap('settings_sheet');
       await close(t);
     });
+
+    testWidgets('finger on the graph and on the bar', (t) async {
+      final api = FakeApi();
+      await t.runAsync(api.start);
+      files.put('speed_open', '1');
+      await open(t);
+      vpn.go(VpnState.started);
+      await live(t, 7000);
+      final r = t.getRect(find.byType(SpeedGraph));
+      var g = await t.startGesture(r.center);
+      await g.moveBy(const Offset(-30, 0));
+      await live(t, 100);
+      await g.moveBy(const Offset(-30, 0));
+      await live(t, 400);
+      await snap('finger_graph');
+      await g.up();
+      g = await t.startGesture(t.getCenter(find.text('Главная')));
+      await g.moveBy(const Offset(40, 0));
+      await live(t, 100);
+      await snap('finger_bar_1');
+      await g.moveBy(const Offset(50, 0));
+      await live(t, 400);
+      await snap('finger_bar_2');
+      await g.up();
+      await live(t, 600);
+      await close(t);
+      await t.runAsync(api.stop);
+    });
+
+    testWidgets('confetti, no internet, another subscription', (t) async {
+      final was = checkNet;
+      addTearDown(() => checkNet = was);
+      checkNet = (_, {required vpnOn}) async => 'Нет сети. Дело не в VPN: включи Wi-Fi или мобильный интернет.';
+      await open(t);
+      await live(t, 1000);
+      celebrate(t.element(find.byType(PowerButton)));
+      for (final (i, ms) in [150, 300, 500, 700].indexed) {
+        await live(t, ms);
+        await snap('confetti_$i');
+      }
+      await live(t, 2000);
+      await t.tap(find.byType(PowerButton));
+      await live(t, 1500);
+      await snap('no_internet');
+      await t.tap(find.text('Настройки'));
+      await live(t, 800);
+      await t.scrollUntilVisible(find.text('Другая подписка'), 300, scrollable: find.byType(Scrollable).first);
+      await live(t, 300);
+      await t.tap(find.text('Другая подписка'));
+      await live(t, 900);
+      await snap('another');
+      await close(t);
+    });
+
+    for (final (name, size, scale) in [('', Size(412, 915), 1.0), ('_small', Size(340, 640), 1.6)]) {
+      testWidgets('protection and apps$name', (t) async {
+        debugDisableShadows = false;
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        addTearDown(() => appearance.value = Appearance());
+        for (final (on, seen, mode) in [
+          (true, (ip: '192.0.2.14', country: 'fi'), 'dark'),
+          (false, (ip: '192.0.2.77', country: 'ru'), 'light'),
+        ]) {
+          appearance.value = Appearance()..mode = mode;
+          colorsVersion.value++;
+          final b = mode == 'dark' ? Brightness.dark : Brightness.light;
+          await shot(t, Scaffold(key: UniqueKey()), size, 'blank', b);
+          showModalBottomSheet<void>(
+            context: t.element(find.byType(Scaffold)),
+            isScrollControlled: true,
+            showDragHandle: true,
+            backgroundColor: palette.surface.withValues(alpha: 1),
+            builder: (_) => ProtectionSheet(
+              vpnOn: on,
+              directRu: true,
+              countries: const {'fi': 'Финляндия'},
+              ask: () async => seen,
+            ),
+          );
+          await t.pumpAndSettle();
+          await expectLater(find.byType(MaterialApp), matchesGoldenFile('out/protect_${mode == 'dark' ? 'ok' : 'off'}$name.png'));
+          await t.pumpWidget(const SizedBox());
+        }
+        appearance.value = Appearance();
+        colorsVersion.value++;
+        const channel = MethodChannel('netkings/vpn');
+        t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          (c) async => c.method == 'apps'
+              ? {for (final (i, n) in ['Банк', 'Доставка еды', 'Игра', 'Карты', 'Маркетплейс с длинным названием', 'Такси'].indexed) 'x$i': n}
+              : null,
+        );
+        addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+        await shot(t, AppsPage(key: UniqueKey(), picked: {'x0', 'x1'}), size, 'apps$name', Brightness.dark);
+        debugDisableShadows = true;
+      });
+    }
 
     testWidgets('wide window', (t) async {
       await open(t, size: const Size(1100, 760));

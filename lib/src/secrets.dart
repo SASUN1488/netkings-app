@@ -26,7 +26,13 @@ class Look {
   final double dim; // how much the wallpaper is darkened (0..1), for readable text
   const Look(this.id, this.asset, {this.panels = false, this.tint = false, this.dim = .35, this.file = false});
 
-  ImageProvider get image => file ? FileImage(File(asset)) : AssetImage(asset);
+  /// The picture as it is (the colours are taken from it).
+  ImageProvider get source => file ? FileImage(File(asset)) : AssetImage(asset);
+
+  /// For the screen. An own photo is decoded at about the screen's size: in full, a 50-100 MP one takes a weak
+  /// phone many seconds and hundreds of MB.
+  ImageProvider get image =>
+      file ? ResizeImage(source, width: 2400, height: 2400, policy: ResizeImagePolicy.fit) : source;
 }
 
 const looks = {
@@ -78,6 +84,7 @@ Future<String> _pickOwn({bool fromCode = true}) async {
   final dst = '$dir/egg_custom_${DateTime.now().millisecondsSinceEpoch}';
   await File(src).copy(dst);
   try {
+    await precacheImageless(_custom(dst).image); // is it a picture at all
     await _setLook(_custom(dst));
   } catch (_) {
     await File(dst).delete().catchError((_) => File(dst));
@@ -112,17 +119,10 @@ Future<void> loadEggs() async {
   final id = await Store.read('egg_look');
   final own = id == 'custom' ? await Store.read('egg_custom') : null;
   // 0.2.6 test builds kept the joker theme as egg_joker
-  var l = own != null && File(own).existsSync()
+  // not decoded here: the app opens at once and the picture fades in when it is ready, however slow the phone is
+  look.value = own != null && File(own).existsSync()
       ? _custom(own)
       : looks[id] ?? (await Store.read('egg_joker') == '1' ? looks['joker'] : null);
-  if (l != null && l.file) {
-    try {
-      await precacheImageless(l.image);
-    } catch (_) {
-      l = null; // the own picture is broken: plain app
-    }
-  }
-  look.value = l;
 }
 
 /// Decodes the picture once (throws when it is not an image) without a BuildContext.
@@ -141,7 +141,7 @@ Future<void> precacheImageless(ImageProvider p) async {
     },
   );
   s.addListener(li);
-  return c.future.timeout(const Duration(seconds: 10));
+  return c.future.timeout(const Duration(seconds: 30));
 }
 
 /// Background picture of a panel (null = plain colour): darkened so the text on it stays readable.
@@ -166,5 +166,9 @@ Widget? get wallpaper {
     fit: BoxFit.cover,
     color: (light ? Colors.white : Colors.black).withValues(alpha: dim),
     colorBlendMode: light ? BlendMode.srcATop : BlendMode.darken,
+    frameBuilder: (_, child, frame, now) => now
+        ? child
+        : AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 400), child: child),
+    errorBuilder: (_, _, _) => const SizedBox(), // a broken picture: the plain background
   );
 }

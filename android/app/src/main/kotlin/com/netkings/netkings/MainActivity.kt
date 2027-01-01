@@ -5,14 +5,20 @@ import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executors
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -22,6 +28,7 @@ import io.flutter.plugin.common.MethodChannel
  *  "netkings/vpn/status" (status changes), deep links netkings://import/<subscription url> from the bot. */
 class MainActivity : FlutterActivity() {
     private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
     private var pendingConfig: String? = null
     private var pendingResult: MethodChannel.Result? = null
     private var channel: MethodChannel? = null
@@ -81,6 +88,31 @@ class MainActivity : FlutterActivity() {
                         Icon.createWithResource(this, R.drawable.ic_stat_vpn), mainExecutor) {}
                     result.success(true)
                 } else result.success(false)
+                // why nothing works: no network at all, or one without internet behind it
+                "network" -> {
+                    val cm = getSystemService(ConnectivityManager::class.java)
+                    @Suppress("DEPRECATION") val real = cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }.filter {
+                        it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    }
+                    result.success(when {
+                        real.isEmpty() -> "none"
+                        real.any { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) } -> "ok"
+                        else -> "dead"
+                    })
+                }
+                // the list for «Приложения мимо VPN»: names and icons take a while, so not on the UI thread
+                "apps" -> background(result) {
+                    val open = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    packageManager.queryIntentActivities(open, 0)
+                        .map { it.activityInfo.applicationInfo }.filter { it.packageName != packageName }
+                        .associate { it.packageName to it.loadLabel(packageManager).toString() }
+                }
+                "appIcon" -> background(result) {
+                    val side = 96
+                    val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+                    packageManager.getApplicationIcon(call.argument<String>("id")!!).apply { setBounds(0, 0, side, side) }.draw(Canvas(bitmap))
+                    ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+                }
                 // Material You: the accent Android 12+ took from the phone's wallpaper (null before 12)
                 "systemAccent" -> result.success(
                     if (Build.VERSION.SDK_INT >= 31) getColor(android.R.color.system_accent1_500) else null
@@ -104,6 +136,19 @@ class MainActivity : FlutterActivity() {
                 }
             },
         )
+    }
+
+    /** [work] off the UI thread; null to Dart when it fails (the app was just removed). */
+    private fun background(result: MethodChannel.Result, work: () -> Any?) {
+        worker.execute {
+            val r = runCatching(work).getOrNull()
+            main.post { result.success(r) }
+        }
+    }
+
+    override fun onDestroy() {
+        worker.shutdown()
+        super.onDestroy()
     }
 
     private fun startVpn(config: String) {

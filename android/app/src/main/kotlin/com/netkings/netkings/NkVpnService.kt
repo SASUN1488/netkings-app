@@ -273,6 +273,8 @@ class NkVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 options.inet6RouteRange.let { while (it.hasNext()) it.next().let { a -> b.addRoute(a.address(), a.prefix()) } }
             }
         }
+        // «Приложения мимо VPN»; one that was removed meanwhile is skipped
+        options.excludePackage.let { while (it.hasNext()) it.next().let { app -> runCatching { b.addDisallowedApplication(app) } } }
         val pfd = b.establish() ?: error("VPN не запущен: приложение не подготовлено или разрешение отозвано")
         tunFd = pfd
         return pfd.fd

@@ -10,13 +10,8 @@ import 'package:path_provider/path_provider.dart';
 import 'secrets.dart';
 import 'subscription.dart';
 
-/// Blocks of the home screen the user can move / hide (the header and the update card stay on top).
-const blockNames = {
-  'power': 'Кнопка подключения',
-  'session': 'Сессия',
-  'servers': 'Серверы',
-  'subscription': 'Подписка',
-};
+/// Blocks of the home screen the user can move / hide (the header with the speed and the update card stay on top).
+const blockNames = {'power': 'Кнопка подключения', 'servers': 'Серверы', 'subscription': 'Подписка'};
 
 const modes = {'system': 'Авто', 'dark': 'Тёмная', 'light': 'Светлая', 'amoled': 'Чёрная'};
 
@@ -127,7 +122,8 @@ Future<void> loadAppearance() async {
     } catch (_) {}
   }
   await _loadFont(appearance.value);
-  await refreshColors();
+  // colours from a picture may take a weak phone long: then the app opens with the usual ones and recolours itself
+  await refreshColors().timeout(const Duration(milliseconds: 1500), onTimeout: () {});
 }
 
 Future<void> saveAppearance(Appearance a) async {
@@ -183,7 +179,7 @@ Future<String> pickFont() async {
 /// Colours taken from a picture: an easter-egg look that tints, or the own wallpaper with colours "wallpaper".
 Future<void> refreshColors() async {
   final l = look.value;
-  final img = l != null && (l.tint || (l.file && appearance.value.colors == 'wallpaper')) ? l.image : null;
+  final img = l != null && (l.tint || (l.file && appearance.value.colors == 'wallpaper')) ? l.source : null;
   if (img != null) {
     try {
       _imageDark = await ColorScheme.fromImageProvider(provider: img, brightness: Brightness.dark);

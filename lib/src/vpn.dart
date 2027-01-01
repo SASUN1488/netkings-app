@@ -59,6 +59,16 @@ class Vpn extends ChangeNotifier {
   /// Android 13+: the system asks "add the NetKings tile?"; false = the user has to add it by hand.
   static Future<bool> addTile() async => await _method.invokeMethod<bool>('addTile') ?? false;
 
+  /// Android: 'ok', 'dead' (connected, but the system sees no internet behind it) or 'none'; elsewhere null.
+  static Future<String?> network() async => Platform.isAndroid ? _method.invokeMethod<String>('network') : null;
+
+  /// Android: the installed apps that have an icon to open them: (package, name).
+  static Future<List<(String, String)>> apps() async => [
+    for (final e in (await _method.invokeMapMethod<String, String>('apps') ?? const {}).entries) (e.key, e.value),
+  ];
+
+  static Future<Uint8List?> appIcon(String id) => _method.invokeMethod<Uint8List>('appIcon', {'id': id});
+
   static void onLink(void Function(String) handler) {
     if (!Platform.isAndroid) return;
     _method.setMethodCallHandler((call) async {

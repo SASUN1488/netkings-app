@@ -89,6 +89,8 @@ String fakeSubscription({int days = 12}) {
 
 /// The core's local API on its real port: every server answers but one, a minute of traffic is already there.
 class FakeApi {
+  final String leaf; // what the core's «auto» uses
+  FakeApi([this.leaf = 'fi-av2-main']);
   late final HttpServer _server;
   final _rnd = Random(7);
 
@@ -119,7 +121,7 @@ class FakeApi {
       Object body = {};
       if (p == '/connections') body = {'downloadTotal': 1180000000, 'uploadTotal': 84000000, 'connections': []};
       if (p == '/proxies/proxy') body = {'now': 'auto'};
-      if (p == '/proxies/auto') body = {'now': 'fi-av2-main'};
+      if (p == '/proxies/auto') body = {'now': leaf};
       if (p.endsWith('/delay')) {
         final tag = p.split('/')[2];
         await Future.delayed(Duration(milliseconds: 80 + _rnd.nextInt(500)));

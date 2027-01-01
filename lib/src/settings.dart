@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import 'ping.dart';
 import 'subscription.dart';
 
@@ -22,6 +24,7 @@ class Settings {
   bool autoSwitch = true; // the watchdog moves to another protocol / server when the current one dies
   bool autoConnect = false; // connect as soon as the app starts
   String pingMethod = 'nk'; // src/ping.dart
+  List<String> bypass = []; // Android: packages that go past the VPN (banks, delivery)
 
   Map<String, dynamic> toJson() => {
     'protocol': protocol,
@@ -30,6 +33,7 @@ class Settings {
     'autoSwitch': autoSwitch,
     'autoConnect': autoConnect,
     'pingMethod': pingMethod,
+    'bypass': bypass,
   };
 
   static Settings fromJson(Map<String, dynamic> j) => Settings()
@@ -38,7 +42,11 @@ class Settings {
     ..directRu = j['directRu'] as bool? ?? true
     ..autoSwitch = j['autoSwitch'] as bool? ?? true
     ..autoConnect = j['autoConnect'] as bool? ?? false
-    ..pingMethod = pingMethods.containsKey(j['pingMethod']) ? j['pingMethod'] as String : 'nk';
+    ..pingMethod = pingMethods.containsKey(j['pingMethod']) ? j['pingMethod'] as String : 'nk'
+    ..bypass = [
+      for (final a in j['bypass'] as List? ?? [])
+        if (a is String) a,
+    ];
 
   static Future<Settings> load() async {
     try {
@@ -54,5 +62,6 @@ class Settings {
   Settings copy() => fromJson(toJson());
 
   /// Changes that need the core restarted (autoConnect does not).
-  bool sameCore(Settings o) => protocol == o.protocol && dns == o.dns && directRu == o.directRu;
+  bool sameCore(Settings o) =>
+      protocol == o.protocol && dns == o.dns && directRu == o.directRu && setEquals({...bypass}, {...o.bypass});
 }

@@ -31,7 +31,15 @@ int leafPingPort(Subscription sub, String leaf) => pingPort + 1 + leafTags(sub).
 /// Full sing-box config for the core: the subscription's outbounds + a selector on the picked country
 /// (or on one server the user picked by hand), TUN inbound (Android VpnService / desktop TUN), DNS over the tunnel.
 /// [ruIps]: path of the Russian IP list (Store.ruIps); without it nothing goes direct.
-String buildConfig(Subscription sub, String selected, [Settings? settings, String secret = '', String ruIps = '']) {
+/// [fastest]: servers by the last ping test, the best first.
+String buildConfig(
+  Subscription sub,
+  String selected, [
+  Settings? settings,
+  String secret = '',
+  String ruIps = '',
+  List<String> fastest = const [],
+]) {
   final s = settings ?? Settings();
   final directRu = s.directRu && ruIps.isNotEmpty;
   final groups = ['auto', ...sub.countries.map((c) => c.tag), if (leafTags(sub).contains(selected)) selected];
@@ -72,6 +80,7 @@ String buildConfig(Subscription sub, String selected, [Settings? settings, Strin
           ...['10.0.0.0/8', '192.168.0.0/16', '169.254.0.0/16', '224.0.0.0/4', 'fe80::/10'],
           ...entryIps,
         ],
+        if (s.bypass.isNotEmpty) 'exclude_package': s.bypass,
         'stack': 'mixed',
       },
       if (secret.isNotEmpty)
@@ -90,7 +99,7 @@ String buildConfig(Subscription sub, String selected, [Settings? settings, Strin
           },
     ],
     'outbounds': [
-      ..._outbounds(sub, s.protocol),
+      ..._outbounds(sub, s.protocol, fastest),
       {
         'type': 'selector',
         'tag': 'proxy',
@@ -146,14 +155,17 @@ String buildConfig(Subscription sub, String selected, [Settings? settings, Strin
 /// The subscription's outbounds; with a fixed protocol the urltest groups keep only that protocol's servers
 /// (a country without it keeps all of them). Every group drops the connections of a server it leaves, so
 /// apps reconnect through the new one at once.
-List<Map<String, dynamic>> _outbounds(Subscription sub, String protocol) {
+/// The order matters: the core starts with a group's first server and leaves it only for one that is faster by the
+/// group's tolerance (150 ms, so that it does not hop around), so [fastest] go first.
+List<Map<String, dynamic>> _outbounds(Subscription sub, String protocol, List<String> fastest) {
   final out = <Map<String, dynamic>>[];
   for (final o in sub.outbounds) {
     final m = Map<String, dynamic>.from(o as Map);
     if (m['type'] == 'urltest') {
       final all = List<String>.from(m['outbounds'] as List);
       final only = protocol == 'auto' ? all : all.where((t) => protocolOf(t) == protocol).toList();
-      m['outbounds'] = only.isEmpty ? all : only;
+      final use = only.isEmpty ? all : only;
+      m['outbounds'] = [...fastest.where(use.contains), ...use.where((t) => !fastest.contains(t))];
       m['interrupt_exist_connections'] = true;
     }
     out.add(m);

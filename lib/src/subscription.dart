@@ -28,6 +28,12 @@ class Subscription {
       raw['expires'] == null ? null : DateTime.fromMillisecondsSinceEpoch((raw['expires'] as int) * 1000);
   /// Over, or in its last 3 days: the home screen brings the renewal card up.
   bool get ending => !active || notice != null || (expires?.difference(DateTime.now()).inDays ?? 3) < 3;
+  /// Paid meanwhile: the end moved by at least half a day (not a corrected minute), or there is none any more.
+  bool renewedSince(Subscription before) {
+    final a = before.expires, b = expires;
+    return url == before.url && active && a != null && (b == null || b.difference(a) > const Duration(hours: 12));
+  }
+
   List<dynamic> get outbounds => raw['outbounds'] as List<dynamic>? ?? [];
   List<Country> get countries => [
     for (final c in raw['countries'] as List<dynamic>? ?? [])
@@ -44,7 +50,17 @@ class Store {
     return await f.exists() ? await f.readAsString() : null;
   }
 
-  static Future<void> write(String name, String text) async => (await _file(name)).writeAsString(text);
+  static int _writes = 0;
+  static final _newest = <String, int>{};
+
+  /// In one step (a finished copy renamed over the old file): an app killed half-way keeps the old settings
+  /// instead of a broken file.
+  static Future<void> write(String name, String text) async {
+    final n = _newest[name] = _writes++;
+    final f = await _file(name);
+    final done = await File('${f.path}.new$n').writeAsString(text);
+    _newest[name] == n ? await done.rename(f.path) : await done.delete(); // of two quick writes the last one counts
+  }
 
   static Future<void> delete(String name) async {
     final f = await _file(name);
